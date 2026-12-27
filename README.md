@@ -2,6 +2,8 @@
 
 Musicalist takes a list of songs and gives you back structured metadata for every one of them: artists, album, release date, genres, length, and more. It then summarises the whole list, so you can see what a collection actually looks like rather than reading it song by song.
 
+![Musicalist showing the summary of a six-song list above the first song card](docs/screenshot.png)
+
 Data comes from four places. [Deezer's public API](https://developers.deezer.com/api) identifies each track and supplies the catalogue facts, including tempo, loudness and the record label. [MusicBrainz](https://musicbrainz.org) supplies genres, the original release date, the release typing and the production credits. [AcousticBrainz](https://acousticbrainz.org) adds the musical key, danceability and mood where its archive reaches. [ListenBrainz](https://listenbrainz.org) adds how much each song has actually been listened to. All four are open, so there is nothing to sign up for and nothing to configure: install Musicalist, paste your songs, and go. The app is built with [Electron](https://www.electronjs.org).
 
 This project follows [Semantic Versioning](https://semver.org). See the [latest release](https://github.com/KotvicCodes/musicalist/releases/latest) for the current version.

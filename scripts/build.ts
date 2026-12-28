@@ -13,9 +13,9 @@ const output = path.join(root, 'dist')
 export async function build(): Promise<void> {
     // Forge calls this function directly for start/package/make, so those entry
     // points must enforce the same strict checks as the build command.
-    await promisify(execFile)(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit'], {
-        cwd: root
-    })
+    // TypeScript 7 no longer exports bin/tsc, so locate it from the package root.
+    const compiler = path.join(path.dirname(require.resolve('typescript/package.json')), 'bin', 'tsc')
+    await promisify(execFile)(process.execPath, [compiler, '--noEmit'], { cwd: root })
     await rm(output, { recursive: true, force: true })
     await mkdir(output, { recursive: true })
     await Promise.all([

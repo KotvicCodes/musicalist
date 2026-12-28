@@ -35,7 +35,9 @@ jobs:
                       label: macOS (Apple Silicon)
                     - os: windows-latest
                       label: Windows (x64)
-                    - os: ubuntu-latest
+                    # Held on 24.04: electron-installer-redhat cannot build with the
+                    # RPM 4.20+ that newer images ship (its issue #343).
+                    - os: ubuntu-24.04
                       label: Linux (deb and rpm)
 
         steps:

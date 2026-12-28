@@ -1,0 +1,34 @@
+version: 2
+
+updates:
+    - package-ecosystem: npm
+      directory: /
+      schedule:
+          interval: weekly
+      commit-message:
+          prefix: chore
+      # One PR a week for routine updates. Major versions still arrive separately,
+      # because they usually need a closer look.
+      groups:
+          npm-minor-and-patch:
+              applies-to: version-updates
+              update-types:
+                  - minor
+                  - patch
+      ignore:
+          # The types follow the Node version bundled with Electron, not the newest Node.
+          - dependency-name: '@types/node'
+            update-types:
+                - version-update:semver-major
+
+    - package-ecosystem: github-actions
+      directory: /
+      schedule:
+          interval: weekly
+      commit-message:
+          prefix: chore
+      groups:
+          github-actions:
+              applies-to: version-updates
+              patterns:
+                  - '*'

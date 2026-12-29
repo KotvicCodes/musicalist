@@ -23,4 +23,6 @@ jobs:
             # Tests build and type-check first, then exercise the emitted
             # renderer/preload as well as the API and analysis modules.
             - run: npm test
+            # The app itself in a headless Electron, against stand-in services.
+            - run: npm run test:app
             - run: npm run package

@@ -4,15 +4,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import './fast-clock.js'
 import {
-    features,
+    createClient,
     extractFeatures,
     emptyFeatures,
-    analysis,
     extractAnalysis,
     emptyAnalysis
 } from '../src/api/acousticbrainz.js'
-import { response, stubFetch } from './helpers.js'
+import { response, stubFetch, stubHangingFetch } from './helpers.js'
 
 //! Fixtures
 // A two-class classifier as the archive actually returns it: `all` holds both
@@ -47,7 +47,7 @@ test('reads the positive class rather than the winning label', () => {
 
     assert.equal(result.moodHappy, 0.121)
     assert.equal(result.moodAggressive, 0.949)
-    assert.equal(result.danceability, 0.47)
+    assert.equal(result.archiveDanceability, 0.47)
     assert.equal(result.instrumental, 0.019)
 })
 
@@ -68,7 +68,7 @@ test('leaves unknown features null rather than zero', () => {
     // would drag an average down instead of being skipped.
     const result = extractFeatures({ highlevel: { danceability: classifier('danceable', 'x', 0.9) } })
 
-    assert.equal(result.danceability, 0.9)
+    assert.equal(result.archiveDanceability, 0.9)
     assert.equal(result.moodHappy, null)
     assert.equal(result.moodSad, null)
 })
@@ -97,51 +97,78 @@ test('ignores the unreliable genre and gender classifiers', () => {
 })
 
 //! Lookup
-test('looks the recording up by its MusicBrainz id', async (t) => {
-    const fetch = stubFetch(() => response(highlevel()))
+const FIRST = 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19'
+const SECOND = '00000000-0000-4000-8000-000000000002'
+
+test('asks about many recordings at once, and only for the ones it holds a second time', async (t) => {
+    const fetch = stubFetch((url) =>
+        url.includes('/high-level')
+            ? response({ [FIRST]: { '0': highlevel() } })
+            : response({ [FIRST]: { '0': { tonal: { key_key: 'C', key_scale: 'major' } } } })
+    )
     t.after(fetch.restore)
 
-    const result = await features('f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
+    const found = await createClient().load([FIRST, SECOND])
 
-    assert.match(fetch.calls[0].url, /\/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19\/high-level$/)
-    assert.equal(result.moodHappy, 0.121)
+    assert.deepEqual([...found.keys()], [FIRST])
+    assert.equal(found.get(FIRST)?.moodHappy, 0.121)
+    assert.equal(found.get(FIRST)?.archiveKey, 'C major')
+    assert.equal(fetch.calls.length, 2)
+    assert.ok(fetch.calls[0].url.includes(`${FIRST};${SECOND}`))
+    assert.ok(!fetch.calls[1].url.includes(SECOND))
+    // the full low-level document is tens of kilobytes per recording
+    assert.match(fetch.calls[1].url, /features=tonal\.key_key/)
 })
 
-test('treats a missing recording as no data, not an error', async (t) => {
-    // The archive closed to new submissions in 2022, so a 404 is the ordinary
-    // case for anything it never gathered.
-    const fetch = stubFetch(() => response({ message: 'Not found' }, { status: 404 }))
+test('treats recordings the archive never gathered as no data, not an error', async (t) => {
+    const fetch = stubFetch(() => response({}))
     t.after(fetch.restore)
 
-    assert.deepEqual(await features('rec-missing'), emptyFeatures())
+    assert.equal((await createClient().load([FIRST])).size, 0)
+    assert.equal(fetch.calls.length, 1)
 })
 
-test('survives a dead connection without throwing', async (t) => {
+test('stops asking once the archive has gone silent', async (t) => {
     const fetch = stubFetch(() => {
         throw new Error('socket hang up')
     })
     t.after(fetch.restore)
 
-    assert.deepEqual(await features('f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19'), emptyFeatures())
+    const client = createClient()
+    for (let batch = 0; batch < 5; batch += 1) assert.equal((await client.load([FIRST])).size, 0)
+
+    assert.equal(fetch.calls.length, 2)
 })
 
-test('skips the request entirely when there is no recording id', async (t) => {
-    const fetch = stubFetch(() => response(highlevel()))
+test('a refusal is an answer, so it does not count as silence', async (t) => {
+    const fetch = stubFetch(() => response({}, { status: 404 }))
     t.after(fetch.restore)
 
-    assert.deepEqual(await features(null), emptyFeatures())
-    assert.equal(fetch.calls.length, 0)
+    const client = createClient()
+    for (let batch = 0; batch < 3; batch += 1) await client.load([FIRST])
+
+    assert.equal(fetch.calls.length, 3)
 })
 
 //! Deadlines
 test('sends a deadline with the request', async (t) => {
-    const fetch = stubFetch(() => response(highlevel()))
+    const fetch = stubFetch(() => response({}))
     t.after(fetch.restore)
 
-    await features('f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
+    await createClient().load([FIRST])
 
-    assert.equal(fetch.calls.length, 1)
     assert.ok(fetch.calls[0].options.signal instanceof AbortSignal)
+})
+
+test('lets go of a silent request the moment the run is stopped', async (t) => {
+    const fetch = stubHangingFetch()
+    t.after(fetch.restore)
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 20)
+
+    const started = Date.now()
+    assert.equal((await createClient().load([FIRST], controller.signal)).size, 0)
+    assert.ok(Date.now() - started < 1000)
 })
 
 //! Classifiers Already In The Payload
@@ -206,13 +233,13 @@ test('reads the musical key as a key and a scale together', () => {
         tonal: { key_key: 'A', key_scale: 'minor', key_strength: 0.7412 }
     })
 
-    assert.equal(extracted.musicalKey, 'A minor')
+    assert.equal(extracted.archiveKey, 'A minor')
     assert.equal(extracted.keyStrength, 0.741)
 })
 
 test('leaves the key null when either half is missing', () => {
-    assert.equal(extractAnalysis({ tonal: { key_key: 'A' } }).musicalKey, null)
-    assert.equal(extractAnalysis({ tonal: { key_scale: 'minor' } }).musicalKey, null)
+    assert.equal(extractAnalysis({ tonal: { key_key: 'A' } }).archiveKey, null)
+    assert.equal(extractAnalysis({ tonal: { key_scale: 'minor' } }).archiveKey, null)
 })
 
 test('reads the tempo, loudness and rhythm measurements', () => {
@@ -230,24 +257,6 @@ test('reads the tempo, loudness and rhythm measurements', () => {
 test('returns the empty shape for a missing or bare body', () => {
     assert.deepEqual(extractAnalysis(null), emptyAnalysis())
     assert.deepEqual(extractAnalysis({}), emptyAnalysis())
-})
-
-test('asks the low-level endpoint for the recording it was given', async (t) => {
-    const fetch = stubFetch(() => response({ tonal: { key_key: 'C', key_scale: 'major' } }))
-    t.after(fetch.restore)
-
-    const extracted = await analysis('f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
-
-    assert.equal(extracted.musicalKey, 'C major')
-    assert.match(fetch.calls[0].url, /f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19\/low-level/)
-})
-
-test('skips the low-level request entirely without a recording id', async (t) => {
-    const fetch = stubFetch(() => response({}))
-    t.after(fetch.restore)
-
-    assert.deepEqual(await analysis(null), emptyAnalysis())
-    assert.equal(fetch.calls.length, 0)
 })
 
 test('rounds the archive tempo, which arrives to nine decimal places', () => {

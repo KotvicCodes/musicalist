@@ -5,6 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { filterRows } from '../src/filter.js'
+import { blankRow } from '../src/api/lookup.js'
 import { songRow } from './helpers.js'
 
 //! Fixtures
@@ -144,4 +145,34 @@ test('handles empty, nullish or malformed inputs gracefully', () => {
 test('does not match literal "null" or "undefined" against missing fields', () => {
     assert.deepEqual(filterRows([foundClean, missedRow], { query: 'null' }), [])
     assert.deepEqual(filterRows([foundClean, missedRow], { query: 'undefined' }), [])
+})
+
+//! Tempo, Key And Mixing
+test('keeps a tempo range, and leaves out songs with no known tempo', () => {
+    const rows = [songRow({ bpm: 90 }), songRow({ bpm: 120 }), songRow({ bpm: null })]
+
+    assert.deepEqual(filterRows(rows, { minBpm: 100 }), [rows[1]])
+    assert.deepEqual(filterRows(rows, { maxBpm: 90 }), [rows[0]])
+    assert.deepEqual(filterRows(rows, { minBpm: 200, maxBpm: 100 }), [])
+    assert.equal(filterRows(rows, { minBpm: null, maxBpm: null }).length, 3)
+})
+
+test('reads a Camelot code as that key exactly', () => {
+    const rows = [songRow({ camelotKey: '1A' }), songRow({ camelotKey: '11A' })]
+
+    assert.deepEqual(filterRows(rows, { query: '1a' }), [rows[0]])
+})
+
+test('keeps the songs that mix with one, and that one', () => {
+    const song = songRow({ bpm: 120, camelotKey: '8A' })
+    const near = songRow({ bpm: 124, camelotKey: '9A' })
+    const rows = [song, near, songRow({ bpm: 124, camelotKey: '3B' }), blankRow('Missing')]
+
+    assert.deepEqual(filterRows(rows, { mixWith: song }), [song, near])
+})
+
+test('finds the rows a source gave up on', () => {
+    const rows = [songRow({ incomplete: true }), songRow()]
+
+    assert.deepEqual(filterRows(rows, { status: 'incomplete' }), [rows[0]])
 })

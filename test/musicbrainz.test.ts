@@ -4,11 +4,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import './fast-clock.js'
 import {
-    enrich,
+    resolveIsrcs,
+    searchRecording,
+    lookupRecording,
+    withoutEdition,
     extractRecording,
     canonicalReleaseGroup,
-    pickRecording,
+    rankRecordings,
     escapeQuery,
     request,
     rankNamed
@@ -29,6 +33,11 @@ function mbid(name: string): string {
     }
     return minted.get(name)!
 }
+
+const ID = 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19'
+
+const pickRecording = (recordings: Parameters<typeof rankRecordings>[0]) =>
+    rankRecordings(recordings)[0] ?? null
 
 //! Fixtures
 const releaseGroup = (overrides = {}) => ({
@@ -378,49 +387,58 @@ test('escapes Lucene syntax in song titles', () => {
 })
 
 //! Lookup
-test('resolves through the ISRC and then loads the recording', async (t) => {
-    const fetch = stubFetch((url) => {
-        if (url.includes('/isrc/'))
-            return response({ recordings: [{ id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19' }] })
-        return response(recording())
-    })
+test('resolves many ISRCs in one request', async (t) => {
+    const fetch = stubFetch(() =>
+        response({
+            recordings: [
+                { id: mbid('queen'), isrcs: ['GBUM71029604'] },
+                { id: mbid('nirvana'), isrcs: ['USGF19942501', 'USGF10000001'] }
+            ]
+        })
+    )
     t.after(fetch.restore)
 
-    const result = await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
+    const found = await resolveIsrcs(['GBUM71029604', 'USGF19942501', 'USUG11904206'])
 
-    assert.equal(result.mbRecordingId, 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
-    assert.match(fetch.calls[0].url, /\/isrc\/GBUM71029604/)
-    assert.match(fetch.calls[1].url, /inc=genres\+tags\+releases\+release-groups/)
+    assert.equal(fetch.calls.length, 1)
+    assert.equal(
+        new URL(fetch.calls[0].url).searchParams.get('query'),
+        'isrc:(GBUM71029604 OR USGF19942501 OR USUG11904206)'
+    )
+    assert.deepEqual(found.get('GBUM71029604'), [mbid('queen')])
+    assert.deepEqual(found.get('USGF19942501'), [mbid('nirvana')])
+    assert.equal(found.has('USUG11904206'), false)
+})
+
+test('keeps anything that is not an ISRC out of the search expression', async (t) => {
+    const fetch = stubFetch(() => response({ recordings: [] }))
+    t.after(fetch.restore)
+
+    await resolveIsrcs(['GBUM71029604', '*) OR artist:(a', 'NOPE'])
+    assert.equal(new URL(fetch.calls[0].url).searchParams.get('query'), 'isrc:(GBUM71029604)')
+
+    await resolveIsrcs(['NOPE'])
+    assert.equal(fetch.calls.length, 1)
 })
 
 // A reissue keeps the original ISRC, so one code can name several recordings.
 // The remaster is a real hit, not a bad match, so only the date separates them.
-test('prefers the original when one ISRC covers a remaster too', async (t) => {
-    const fetch = stubFetch((url) => {
-        if (url.includes('/isrc/'))
-            return response({
-                recordings: [
-                    {
-                        id: mbid('remaster'),
-                        title: 'Smells Like Teen Spirit (remastered 2021)',
-                        'first-release-date': '2021-11-10'
-                    },
-                    {
-                        id: mbid('original'),
-                        title: 'Smells Like Teen Spirit',
-                        'first-release-date': '1991-09-10'
-                    }
-                ]
-            })
-        return response(recording({ id: mbid('original'), 'first-release-date': '1991-09-10' }))
-    })
+test('puts the original first when one ISRC covers a remaster too', async (t) => {
+    const isrcs = ['USGF19942501']
+    const fetch = stubFetch(() =>
+        response({
+            recordings: [
+                // the search scored the remaster higher, which says nothing here
+                { id: mbid('remaster'), score: 100, isrcs, 'first-release-date': '2021-11-10' },
+                { id: mbid('original'), score: 80, isrcs, 'first-release-date': '1991-09-10' }
+            ]
+        })
+    )
     t.after(fetch.restore)
 
-    const result = await enrich({ isrc: 'USGF19942501', title: 'Smells Like Teen Spirit' })
+    const found = await resolveIsrcs(isrcs)
 
-    assert.equal(result.mbRecordingId, mbid('original'))
-    assert.equal(result.originalReleaseDate, '1991-09-10')
-    assert.match(fetch.calls[1].url, new RegExp(`/recording/${mbid('original')}\\?`))
+    assert.deepEqual(found.get('USGF19942501'), [mbid('original'), mbid('remaster')])
 })
 
 // The ISRC payload has no scores and no releases, so the ranking has to survive
@@ -458,18 +476,14 @@ test('refuses a recording id that is not a UUID', () => {
     assert.equal(pickRecording([{ id: null }]), null)
 })
 
-test('never requests a recording whose id failed the check', async (t) => {
-    const fetch = stubFetch((url) => {
-        if (url.includes('/isrc/')) return response({ recordings: [{ id: '../../release/1' }] })
-        if (url.includes('query=')) return response({ recordings: [] })
-        return response(null)
-    })
+test('never hands on a recording whose id failed the check', async (t) => {
+    const fetch = stubFetch(() =>
+        response({ recordings: [{ id: '../../release/1', isrcs: ['GBUM71029604'] }] })
+    )
     t.after(fetch.restore)
 
-    const result = await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody' })
-
-    assert.equal(result.mbRecordingId, null)
-    assert.ok(!fetch.calls.some((call) => call.url.includes('/recording/..')))
+    assert.equal((await resolveIsrcs(['GBUM71029604'])).size, 0)
+    assert.equal(await searchRecording('Bohemian Rhapsody', null), null)
 })
 
 test('drops a recording lookup whose own id is not a UUID', () => {
@@ -500,19 +514,27 @@ test('accepts a UUID in either case', () => {
     assert.equal(pickRecording([{ id: upper }]), upper)
 })
 
-test('falls back to a text search when the ISRC is unknown', async (t) => {
-    const fetch = stubFetch((url) => {
-        if (url.includes('/isrc/')) return response({ recordings: [] })
-        if (url.includes('query=')) return response({ recordings: [{ id: mbid('rec-2') }] })
-        return response(recording({ id: mbid('rec-2') }))
-    })
+test('searches by title and artist when there is no ISRC to go by', async (t) => {
+    const fetch = stubFetch(() => response({ recordings: [{ id: mbid('rec-2') }] }))
     t.after(fetch.restore)
 
-    const result = await enrich({ isrc: 'NOPE', title: 'Bohemian Rhapsody', artist: 'Queen' })
+    assert.equal(await searchRecording('Wonderwall (Remastered 2014)', 'Oasis'), mbid('rec-2'))
+    // MusicBrainz does not write the edition into the title
+    assert.equal(
+        new URL(fetch.calls[0].url).searchParams.get('query'),
+        'recording:"Wonderwall" AND artist:"Oasis"'
+    )
+})
 
-    assert.equal(result.mbRecordingId, mbid('rec-2'))
-    assert.match(fetch.calls[1].url, /recording%3A/)
-    assert.match(fetch.calls[1].url, /artist%3A/)
+test('drops an edition from a title, and nothing else in brackets', () => {
+    assert.equal(withoutEdition('Dreams (2004 Remaster)'), 'Dreams')
+    assert.equal(withoutEdition('Heroes - 2017 Remaster'), 'Heroes')
+    assert.equal(withoutEdition('Titanium (feat. Sia)'), 'Titanium')
+    assert.equal(withoutEdition('Paint It, Black (Original Single Mono Version)'), 'Paint It, Black')
+    assert.equal(withoutEdition("(Don't Fear) The Reaper"), "(Don't Fear) The Reaper")
+    assert.equal(withoutEdition('One (Live)'), 'One (Live)')
+    assert.equal(withoutEdition('Around the World - Remix'), 'Around the World - Remix')
+    assert.equal(withoutEdition('(Remastered)'), '(Remastered)')
 })
 
 test('identifies itself to MusicBrainz with the current version', async (t) => {
@@ -521,7 +543,7 @@ test('identifies itself to MusicBrainz with the current version', async (t) => {
     const fetch = stubFetch(() => response({ recordings: [] }))
     t.after(fetch.restore)
 
-    await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
+    await lookupRecording(ID)
 
     const sent = new Headers(fetch.calls[0].options.headers).get('User-Agent')
     assert.ok(sent)
@@ -530,14 +552,10 @@ test('identifies itself to MusicBrainz with the current version', async (t) => {
 })
 
 test('spaces requests at least a second apart', async (t) => {
-    const fetch = stubFetch((url) => {
-        if (url.includes('/isrc/'))
-            return response({ recordings: [{ id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19' }] })
-        return response(recording())
-    })
+    const fetch = stubFetch(() => response(recording()))
     t.after(fetch.restore)
 
-    await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
+    await Promise.all([lookupRecording(ID), lookupRecording(ID)])
 
     assert.equal(fetch.calls.length, 2)
     assert.ok(
@@ -546,33 +564,26 @@ test('spaces requests at least a second apart', async (t) => {
     )
 })
 
-test('a MusicBrainz outage costs genres, not the song', async (t) => {
+test('says so when it could not be reached, which is not the same as having nothing', async (t) => {
     const fetch = stubFetch(() => {
         throw new Error('ECONNRESET')
     })
     t.after(fetch.restore)
 
-    const result = await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
-
-    assert.equal(result.mbRecordingId, null)
-    assert.deepEqual(result.wikiGenres, [])
+    await assert.rejects(() => lookupRecording(ID), { name: 'UnavailableError' })
 })
 
 test('a failed request does not stall later ones', async (t) => {
     let call = 0
-    const fetch = stubFetch((url) => {
+    const fetch = stubFetch(() => {
         call += 1
         if (call === 1) throw new Error('ECONNRESET')
-        if (url.includes('/isrc/'))
-            return response({ recordings: [{ id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19' }] })
         return response(recording())
     })
     t.after(fetch.restore)
 
-    await enrich({ isrc: 'BAD', title: 'One', artist: 'A' })
-    const second = await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
-
-    assert.equal(second.mbRecordingId, 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
+    await assert.rejects(() => lookupRecording(ID))
+    assert.equal((await lookupRecording(ID)).mbRecordingId, ID)
 })
 
 //! Deadlines
@@ -584,7 +595,7 @@ test('sends a deadline with every request', async (t) => {
     })
     t.after(fetch.restore)
 
-    await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
+    await lookupRecording(ID)
 
     assert.ok(fetch.calls.length > 0)
     for (const call of fetch.calls) {
@@ -602,7 +613,7 @@ test('asks for the credits, links and ISRCs in the same request', async (t) => {
     })
     t.after(fetch.restore)
 
-    await enrich({ isrc: 'GBUM71029604', title: 'Bohemian Rhapsody', artist: 'Queen' })
+    await lookupRecording(ID)
     const lookup = fetch.calls.find((call) =>
         call.url.includes('/recording/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
     )
@@ -665,11 +676,17 @@ test('keeps the links that lead somewhere, and drops the rest', () => {
 test('reads artists as identities rather than a joined string', () => {
     const extracted = extractRecording(
         recording({
-            'artist-credit': [{ artist: { id: 'mbid-queen', name: 'Queen' } }]
+            'artist-credit': [
+                { artist: { id: mbid('queen-artist'), name: 'Queen' } },
+                { artist: { id: 'x', name: 'Guest' } }
+            ]
         })
     )
 
-    assert.deepEqual(extracted.mbArtists, [{ name: 'Queen', id: 'mbid-queen' }])
+    assert.deepEqual(extracted.mbArtists, [
+        { name: 'Queen', id: mbid('queen-artist') },
+        { name: 'Guest', id: null }
+    ])
 })
 
 test('keeps every ISRC, not only the one Deezer served', () => {
@@ -715,83 +732,57 @@ test('returns the new fields empty rather than absent when there is no recording
 //! Throttling
 // MusicBrainz answers a throttled request with 503 and a "server is busy" body
 // rather than a 429, so it arrives looking exactly like an outage.
-test('waits out a throttle instead of losing the whole recording', async (t) => {
-    let attempts = 0
-    const fetch = stubFetch(() => {
-        attempts += 1
-        if (attempts === 1) {
-            return response({ error: 'The MusicBrainz web server is currently busy.' }, { status: 503 })
-        }
-        return response(recording())
-    })
+const LOOKUP = `https://musicbrainz.org/ws/2/recording/${ID}`
+const busy = (headers = {}) => response({ error: 'busy' }, { status: 503, headers })
+
+test('outlasts a long run of refusals instead of losing the recording', async (t) => {
+    const fetch = stubFetch((_url, _options, index) => (index < 20 ? busy() : response(recording())))
     t.after(fetch.restore)
 
-    const body = await request(
-        'https://musicbrainz.org/ws/2/recording/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19',
-        undefined,
-        {
-            busyWaitMs: 0
-        }
-    )
+    const body = await request(LOOKUP)
 
-    assert.equal(attempts, 2)
-    assert.ok(body)
-    assert.equal(body.id, 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
+    assert.equal(fetch.calls.length, 21)
+    assert.equal(body?.id, 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19')
 })
 
-test('gives up on a throttle that will not clear', async (t) => {
-    const fetch = stubFetch(() => response({ error: 'busy' }, { status: 503 }))
+test('waits as long as it is told to before asking for anything else', async (t) => {
+    const fetch = stubFetch((_url, _options, index) =>
+        index === 0 ? busy({ 'Retry-After': '3' }) : response(recording())
+    )
     t.after(fetch.restore)
 
-    const body = await request(
-        'https://musicbrainz.org/ws/2/recording/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19',
-        undefined,
-        {
-            busyWaitMs: 0
-        }
-    )
+    await Promise.all([request(LOOKUP), request(LOOKUP)])
 
-    assert.equal(body, null)
     assert.equal(fetch.calls.length, 3)
+    assert.ok(fetch.calls[2].at - fetch.calls[0].at >= 2900)
 })
 
-test('does not sit out a back off for a run that was stopped', async (t) => {
-    const controller = new AbortController()
-    const fetch = stubFetch(() => {
-        controller.abort()
-        return response({ error: 'busy' }, { status: 503 })
-    })
+test('gives up on a service that refuses everybody, for the whole queue at once', async (t) => {
+    const fetch = stubFetch(() => busy())
     t.after(fetch.restore)
 
-    const body = await request(
-        'https://musicbrainz.org/ws/2/recording/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19',
-        controller.signal,
-        {
-            busyWaitMs: 0
-        }
-    )
+    const results = await Promise.allSettled(Array.from({ length: 30 }, () => request(LOOKUP)))
 
-    assert.equal(body, null)
-    assert.equal(fetch.calls.length, 1)
+    assert.ok(results.every(({ status }) => status === 'rejected'))
+    assert.ok(fetch.calls.length >= 45 && fetch.calls.length <= 48, String(fetch.calls.length))
 })
 
-test('wakes from a back off sleep as soon as the run is stopped', async (t) => {
+test('starts over after giving up, so trying again is worth something', async (t) => {
+    const fetch = stubFetch((_url, _options, index) => (index < 2 ? busy() : response(recording())))
+    t.after(fetch.restore)
+
+    assert.ok(await request(LOOKUP))
+})
+
+test('stops waiting as soon as the run is stopped', async (t) => {
     const controller = new AbortController()
     const fetch = stubFetch(() => {
         setTimeout(() => controller.abort(), 20)
-        return response({ error: 'busy' }, { status: 503 })
+        return busy({ 'Retry-After': '10' })
     })
     t.after(fetch.restore)
 
-    const body = await request(
-        'https://musicbrainz.org/ws/2/recording/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19',
-        controller.signal,
-        {
-            busyWaitMs: 10_000
-        }
-    )
-
-    assert.equal(body, null)
+    await assert.rejects(() => request(LOOKUP, controller.signal))
     assert.equal(fetch.calls.length, 1)
     assert.ok(Date.now() - fetch.calls[0].at < 1000)
 })

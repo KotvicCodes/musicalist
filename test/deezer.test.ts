@@ -4,6 +4,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
+import './fast-clock.js'
 import { createClient, mapTrack, request, DeezerError } from '../src/api/deezer.js'
 import { response, stubFetch, stubHangingFetch, deezerHit, deezerTrack, deezerAlbum } from './helpers.js'
 
@@ -24,6 +25,12 @@ function stubDeezer({
         if (url.includes('/track/')) return response(track === undefined ? deezerTrack() : track)
         return response(album === undefined ? deezerAlbum() : album)
     })
+}
+
+// The two halves of a lookup, back to back.
+async function searchTrack(client: ReturnType<typeof createClient>, query: string) {
+    const match = await client.find(query)
+    return match && client.complete(match)
 }
 
 //! Mapping
@@ -115,7 +122,7 @@ test('searches, then fetches the track and its album', async (t) => {
     const fetch = stubDeezer()
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Bohemian Rhapsody')
+    const track = await searchTrack(createClient(), 'Bohemian Rhapsody')
     assert.ok(track)
 
     assert.equal(track.title, 'Bohemian Rhapsody')
@@ -128,7 +135,7 @@ test('sends the query and asks for several candidates', async (t) => {
     const fetch = stubDeezer({ hits: [deezerHit({ title: 'Billie Jean' })] })
     t.after(fetch.restore)
 
-    await createClient().searchTrack('Billie Jean')
+    await searchTrack(createClient(), 'Billie Jean')
     const searchUrl = fetch.calls[0].url
 
     assert.match(searchUrl, /q=Billie\+Jean/)
@@ -140,7 +147,7 @@ test('returns null when the search finds nothing', async (t) => {
     const fetch = stubDeezer({ hits: [] })
     t.after(fetch.restore)
 
-    assert.equal(await createClient().searchTrack('asdkjhaskdjh'), null)
+    assert.equal(await searchTrack(createClient(), 'asdkjhaskdjh'), null)
     // no point asking for a track that was never found
     assert.equal(fetch.calls.length, 1)
 })
@@ -149,7 +156,7 @@ test('keeps the search hit when the track detail comes back empty', async (t) =>
     const fetch = stubDeezer({ track: { error: { type: 'DataException', code: 800 } } })
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Bohemian Rhapsody')
+    const track = await searchTrack(createClient(), 'Bohemian Rhapsody')
     assert.ok(track)
 
     assert.equal(track.title, 'Bohemian Rhapsody')
@@ -166,7 +173,7 @@ test('an album that cannot be read still yields the track', async (t) => {
     })
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Bohemian Rhapsody')
+    const track = await searchTrack(createClient(), 'Bohemian Rhapsody')
     assert.ok(track)
 
     assert.equal(track.title, 'Bohemian Rhapsody')
@@ -189,8 +196,8 @@ test('caches album lookups within a run', async (t) => {
     t.after(fetch.restore)
 
     const deezer = createClient()
-    const first = await deezer.searchTrack('Bohemian Rhapsody')
-    const second = await deezer.searchTrack('Love of My Life')
+    const first = await searchTrack(deezer, 'Bohemian Rhapsody')
+    const second = await searchTrack(deezer, 'Love of My Life')
 
     assert.ok(first)
     assert.ok(second)
@@ -213,7 +220,7 @@ test('picks the candidate that answers the query, not the first', async (t) => {
     })
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Billie Jean Michael Jackson')
+    const track = await searchTrack(createClient(), 'Billie Jean Michael Jackson')
     assert.ok(track)
 
     assert.equal(track.title, 'Billie Jean')
@@ -243,7 +250,7 @@ test('keeps a top hit with an edition mix suffix over a bare karaoke cover', asy
     })
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Levels')
+    const track = await searchTrack(createClient(), 'Levels')
     assert.ok(track)
 
     assert.equal(track.author, 'Avicii')
@@ -256,7 +263,7 @@ test('reports how well the answer matched the query', async (t) => {
     const fetch = stubDeezer({ hits: [deezerHit({ title: 'Bohemian Rhapsody' })] })
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Bohemian Rhapsody')
+    const track = await searchTrack(createClient(), 'Bohemian Rhapsody')
     assert.ok(track)
 
     assert.equal(track.matchConfidence, 'high')
@@ -269,7 +276,7 @@ test('refuses a confident wrong song rather than presenting it as found', async 
     const fetch = stubDeezer({ hits: [deezerHit({ title: 'Bohemian Rhapsody' })] })
     t.after(fetch.restore)
 
-    assert.equal(await createClient().searchTrack('asdkjhaskdjh'), null)
+    assert.equal(await searchTrack(createClient(), 'asdkjhaskdjh'), null)
     // and it never paid for the detail call
     assert.equal(fetch.calls.length, 1)
 })
@@ -278,7 +285,7 @@ test('keeps a near miss but says it is one', async (t) => {
     const fetch = stubDeezer({ hits: [deezerHit({ title: 'Bohemian Rhapsody' })] })
     t.after(fetch.restore)
 
-    const track = await createClient().searchTrack('Bohemain Rhapsody')
+    const track = await searchTrack(createClient(), 'Bohemain Rhapsody')
     assert.ok(track)
 
     assert.ok(track)
@@ -294,7 +301,7 @@ test('flags an unreachable network separately from a rejection', async (t) => {
     })
     t.after(fetch.restore)
 
-    await assert.rejects(() => createClient().searchTrack('Anything'), { kind: 'network' })
+    await assert.rejects(() => searchTrack(createClient(), 'Anything'), { kind: 'network' })
 })
 
 test('does not mistake a 200 carrying an error body for a result', async (t) => {
@@ -304,7 +311,7 @@ test('does not mistake a 200 carrying an error body for a result', async (t) => 
     t.after(fetch.restore)
 
     await assert.rejects(
-        () => createClient().searchTrack('Anything'),
+        () => searchTrack(createClient(), 'Anything'),
         (err) => {
             assert.ok(err instanceof DeezerError)
             assert.match(err.message, /InvalidQueryException/)
@@ -366,7 +373,7 @@ test('reports an HTTP failure with its status', async (t) => {
     const fetch = stubFetch(() => response({}, { status: 503 }))
     t.after(fetch.restore)
 
-    await assert.rejects(() => createClient().searchTrack('Anything'), { status: 503 })
+    await assert.rejects(() => searchTrack(createClient(), 'Anything'), { status: 503 })
 })
 
 //! Deadlines
@@ -383,7 +390,7 @@ test('sends a deadline with every request', async (t) => {
     const fetch = stubDeezer()
     t.after(fetch.restore)
 
-    await createClient().searchTrack('Bohemian Rhapsody')
+    await searchTrack(createClient(), 'Bohemian Rhapsody')
 
     assert.ok(fetch.calls.length > 0)
     for (const call of fetch.calls) {

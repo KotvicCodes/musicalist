@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Credit, SongRow, Summary } from './types.js'
+import { toCamelotKey } from './camelot.js'
 
 //! Constants
 
@@ -38,8 +39,23 @@ const COLUMNS: [string, (row: SongRow) => unknown][] = [
     ['bpm', (row) => row.bpm],
     ['bpmSource', (row) => row.bpmSource],
     ['archiveBpm', (row) => row.archiveBpm],
-    // The measured half of AcousticBrainz, as opposed to the classified half.
+    ['featuresBpm', (row) => row.featuresBpm],
     ['musicalKey', (row) => row.musicalKey],
+    ['camelotKey', (row) => row.camelotKey ?? toCamelotKey(row.musicalKey)],
+    ['keySource', (row) => row.keySource],
+    // From 0 to 1, blank where no source has analysed the recording. Blank
+    // rather than 0, which is a real score here.
+    ['energy', (row) => row.energy],
+    ['danceability', (row) => row.danceability],
+    ['danceabilitySource', (row) => row.danceabilitySource],
+    ['valence', (row) => row.valence],
+    ['acousticness', (row) => row.acousticness],
+    ['instrumentalness', (row) => row.instrumentalness],
+    ['liveness', (row) => row.liveness],
+    ['speechiness', (row) => row.speechiness],
+    ['loudnessDb', (row) => row.loudnessDb],
+    // The measured half of AcousticBrainz, as opposed to the classified half.
+    ['archiveKey', (row) => row.archiveKey],
     ['keyStrength', (row) => row.keyStrength],
     ['loudness', (row) => row.loudness],
     ['dynamicComplexity', (row) => row.dynamicComplexity],
@@ -54,7 +70,7 @@ const COLUMNS: [string, (row: SongRow) => unknown][] = [
     ['listenerCount', (row) => row.listenerCount],
     // Probabilities from 0 to 1, blank where AcousticBrainz has no analysis for
     // the recording. Blank rather than 0, which is a real score here.
-    ['danceability', (row) => row.danceability],
+    ['archiveDanceability', (row) => row.archiveDanceability],
     ['moodHappy', (row) => row.moodHappy],
     ['moodSad', (row) => row.moodSad],
     ['moodAggressive', (row) => row.moodAggressive],
@@ -89,6 +105,8 @@ const COLUMNS: [string, (row: SongRow) => unknown][] = [
     ['wikidataUrl', (row) => (row.links || {}).wikidata || null],
     ['discogsUrl', (row) => (row.links || {}).discogs || null],
     ['mbRecordingId', (row) => row.mbRecordingId],
+    // True where a source gave up, so a blank here may not be a real gap.
+    ['incomplete', (row) => row.incomplete],
     ['error', (row) => row.error || null]
 ]
 
@@ -155,7 +173,7 @@ function toJson(rows: SongRow[] | null | undefined, summary?: Summary | null): s
     return JSON.stringify(
         {
             exportedAt: new Date().toISOString(),
-            source: 'Musicalist (Deezer API + MusicBrainz + AcousticBrainz)',
+            source: 'Musicalist (Deezer, ReccoBeats, MusicBrainz, AcousticBrainz, ListenBrainz)',
             summary: summary || null,
             songs: Array.isArray(rows) ? rows : []
         },

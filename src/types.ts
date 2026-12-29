@@ -65,8 +65,10 @@ export interface Enrichment {
     coverArtUrl: string | null
 }
 
+// The archive's classifiers. Its danceability is a probability, on a different
+// scale from the ReccoBeats figure, so it keeps a name of its own.
 export type MoodField =
-    | 'danceability'
+    | 'archiveDanceability'
     | 'moodHappy'
     | 'moodSad'
     | 'moodAggressive'
@@ -81,8 +83,24 @@ export type MoodField =
 export type Moods = Record<MoodField, number | null>
 export type Features = Moods & { moodCluster: string | null }
 
+// Published audio features, all from 0 to 1 except the loudness and tempo.
+export type FeatureField =
+    | 'energy'
+    | 'danceability'
+    | 'valence'
+    | 'acousticness'
+    | 'instrumentalness'
+    | 'liveness'
+    | 'speechiness'
+
+export type AudioFeatures = Record<FeatureField, number | null> & {
+    loudnessDb: number | null
+    featuresBpm: number | null
+    featuresKey: string | null
+}
+
 export interface AudioAnalysis {
-    musicalKey: string | null
+    archiveKey: string | null
     keyStrength: number | null
     archiveBpm: number | null
     loudness: number | null
@@ -100,13 +118,30 @@ export interface DurationComparison {
     durationDisagrees: boolean | null
 }
 
-export interface SongRow extends Track, Enrichment, Features, AudioAnalysis, Counts, DurationComparison {
+export type AudioSource = 'deezer' | 'reccobeats' | 'acousticbrainz'
+
+export interface SongRow
+    extends Track, Enrichment, AudioFeatures, Features, AudioAnalysis, Counts, DurationComparison {
     query: string
     found: boolean
-    bpmSource: 'deezer' | 'acousticbrainz' | null
+    bpmSource: AudioSource | null
+    danceabilitySource: AudioSource | null
+    musicalKey: string | null
+    camelotKey: string | null
+    keySource: AudioSource | null
     matchScore: number | null
     matchConfidence: MatchConfidence | null
+    // A source gave up before answering, so blanks here may not be real gaps.
+    incomplete: boolean
     error: string | null
+}
+
+// One row changing during a run. `index` is its place in the list that was asked
+// for, and `pending` stays true while more fields may still arrive.
+export interface RowUpdate {
+    index: number
+    row: SongRow
+    pending: boolean
 }
 
 export type MatchedTrack = Track & { matchScore: number; matchConfidence: MatchConfidence }
@@ -117,15 +152,17 @@ export interface Failure {
     message: string
 }
 
-export type LookupResult = { ok: true; rows: SongRow[]; stopped: boolean } | Failure
+// One entry per song asked for, null where a stopped run never reached it.
+export type LookupResult = { ok: true; rows: (SongRow | null)[]; stopped: boolean } | Failure
 export type ExportFormat = 'csv' | 'json'
 export type ExportResult = { saved: true; fileName: string } | { saved: false; reason?: string }
 export type Summary = ReturnType<typeof import('./analysis.js').summarise>
 
 export interface ElectronAPI {
-    runLookup(songs: string[]): Promise<LookupResult>
+    // `fresh` skips anything remembered from earlier in the session.
+    runLookup(songs: string[], fresh?: boolean): Promise<LookupResult>
     cancelLookup(): Promise<void>
-    onProgress(callback: (song: SongRow) => void): () => void
+    onProgress(callback: (updates: RowUpdate[]) => void): () => void
     exportResults(rows: SongRow[], summary: Summary, format: ExportFormat): Promise<ExportResult>
     openExternal(url: string): Promise<void>
 }

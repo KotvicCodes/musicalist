@@ -2,14 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ExportFormat, ExportResult, LookupResult, SongRow, Summary } from './types.js'
+import type { SongMemory } from './api/lookup.js'
 
 //! Import
-import { app, BrowserWindow, ipcMain, dialog, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, protocol, shell } from 'electron'
 import squirrelStartup from 'electron-squirrel-startup'
 import { lookupSongs } from './api/lookup.js'
 import { toCsv, toJson } from './export.js'
 import { isSafeExternalUrl } from './url.js'
 import { describeFailure } from './failure.js'
+import { COVER_SCHEME, loadCover } from './cover.js'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -21,13 +23,20 @@ if (squirrelStartup) {
     app.quit()
 }
 
+//* Artwork
+// Has to be registered before the app is ready. No privileges are granted: an
+// image needs none of them.
+protocol.registerSchemesAsPrivileged([{ scheme: COVER_SCHEME, privileges: {} }])
+
 //* Create a browser window
 const PAGE = path.join(__dirname, 'index.html')
 
 const createWindow = () => {
     const win = new BrowserWindow({
-        width: 900,
-        height: 700,
+        width: 1240,
+        height: 820,
+        minWidth: 720,
+        minHeight: 520,
         webPreferences: {
             preload: path.join(__dirname, 'preload.js'),
             // All three are Electron's defaults today. Pinned here so the app's
@@ -51,11 +60,15 @@ const createWindow = () => {
         if (url !== pageUrl) event.preventDefault()
     })
 
+    // Nobody is left to read the answers once the window has gone.
+    win.on('closed', () => currentRun?.abort())
+
     // load index.html
     win.loadFile(PAGE)
 }
 
 app.whenReady().then(() => {
+    protocol.handle(COVER_SCHEME, (request) => loadCover(request.url))
     createWindow()
 
     // reopens the window on macOS by clicking dock icon if none are open
@@ -95,31 +108,39 @@ ipcMain.handle('open-external', async (event, url: unknown): Promise<void> => {
 // AbortSignal cannot cross the IPC bridge.
 let currentRun: AbortController | null = null
 
-ipcMain.handle('run-lookup', async (event, { songs }: { songs: string[] }): Promise<LookupResult> => {
-    // A run somehow still going when a new one starts would otherwise stream
-    // its rows into the new list.
-    if (currentRun) currentRun.abort()
+// Finished songs, kept until the app closes and never written down.
+const memory: SongMemory = new Map()
 
-    const controller = new AbortController()
-    currentRun = controller
+ipcMain.handle(
+    'run-lookup',
+    async (event, { songs, fresh }: { songs: string[]; fresh: boolean }): Promise<LookupResult> => {
+        // A run somehow still going when a new one starts would otherwise stream
+        // its rows into the new list.
+        if (currentRun) currentRun.abort()
 
-    try {
-        const rows = await lookupSongs(songs, {
-            signal: controller.signal,
-            // stream each finished song back to the renderer as it is ready
-            onProgress: (song) => {
-                if (!event.sender.isDestroyed()) {
-                    event.sender.send('lookup-progress', song)
+        const controller = new AbortController()
+        currentRun = controller
+
+        try {
+            const rows = await lookupSongs(songs, {
+                signal: controller.signal,
+                memory,
+                fresh,
+                // stream rows back to the renderer as they fill in
+                onProgress: (updates) => {
+                    if (!event.sender.isDestroyed()) {
+                        event.sender.send('lookup-progress', updates)
+                    }
                 }
-            }
-        })
-        return { ok: true, rows, stopped: controller.signal.aborted }
-    } catch (err) {
-        return describeFailure(err)
-    } finally {
-        if (currentRun === controller) currentRun = null
+            })
+            return { ok: true, rows, stopped: controller.signal.aborted }
+        } catch (err) {
+            return describeFailure(err)
+        } finally {
+            if (currentRun === controller) currentRun = null
+        }
     }
-})
+)
 
 //! Cancel Listener
 // Stopping is always allowed, including when nothing is running, so the renderer

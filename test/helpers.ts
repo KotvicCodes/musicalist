@@ -3,6 +3,7 @@
 
 import type { SongRow, Artist } from '../src/types.js'
 import type { DeezerTrack, DeezerAlbum } from '../src/api/types.js'
+import { emptyAudioFeatures } from '../src/api/reccobeats.js'
 
 type FetchCall = { url: string; options: RequestInit; at: number }
 
@@ -154,7 +155,13 @@ function songRow(
     } = {}
 ): SongRow {
     const row: SongRow = {
+        ...emptyAudioFeatures(),
         bpmSource: null,
+        danceabilitySource: null,
+        camelotKey: null,
+        keySource: null,
+        archiveKey: null,
+        incomplete: false,
         matchScore: null,
         matchConfidence: null,
         error: null,
@@ -182,7 +189,7 @@ function songRow(
         loudness: null,
         dynamicComplexity: null,
         beatsCount: null,
-        danceability: null,
+        archiveDanceability: null,
         moodHappy: null,
         moodSad: null,
         moodAggressive: null,

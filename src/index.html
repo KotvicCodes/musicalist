@@ -5,95 +5,160 @@
     <head>
         <meta charset="UTF-8" />
         <!--
-               Result cards are built as HTML from Deezer and MusicBrainz data, and
-               MusicBrainz genres and tags are community editable. Every value is run
-               through escapeHtml first, so this is the backstop for the day someone
-               adds a field and forgets: nothing outside this folder can ever load or
-               run, so a missed escape cannot become remote code execution.
+               Rows are built as HTML from catalogue data, and MusicBrainz genres
+               and tags are community editable. Every value is run through escapeHtml
+               first, so this is the backstop for the day someone adds a field and
+               forgets: nothing outside this folder can ever load or run, so a missed
+               escape cannot become remote code execution. Artwork comes through the
+               app's own cover: scheme, which the main process answers.
           -->
         <meta
             http-equiv="Content-Security-Policy"
-            content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
+            content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' cover:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'"
         />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
         <title>Musicalist</title>
         <link rel="stylesheet" href="index.css" />
         <script defer src="renderer.js"></script>
     </head>
-    <body class="body">
-        <!--! Header -->
-        <header class="header">
-            <div class="header__brand">
-                <h1 class="header__title">Musicalist</h1>
-                <p class="header__tagline">
-                    Song metadata and list analysis, from Deezer and MusicBrainz.
-                </p>
+    <body>
+        <!--! Top Bar -->
+        <header class="bar">
+            <h1 class="bar__name">Musicalist</h1>
+            <button id="editButtonQ" class="button hidden">Edit list</button>
+            <div class="bar__run">
+                <progress id="progressQ" class="progress hidden" aria-label="Lookup progress"></progress>
+                <span id="statusQ" class="status" aria-live="polite"></span>
+                <button id="stopButtonQ" class="button hidden">Stop</button>
+                <button id="retryButtonQ" class="button hidden">Try again</button>
             </div>
-            <button id="helpButtonQ" class="button button--ghost" title="Open the project README">
+            <span id="exportStatusQ" class="status" aria-live="polite"></span>
+            <button id="exportCsvQ" class="button hidden">Export CSV</button>
+            <button id="exportJsonQ" class="button hidden">Export JSON</button>
+            <button id="helpButtonQ" class="button button--quiet" title="Open the project README">
                 Help
             </button>
         </header>
 
-        <!--! Main -->
-        <main class="main">
-            <!--* Input -->
-            <section class="card" id="inputQ">
-                <label class="field__label" for="inputTextareaQ">Your songs</label>
-                <p class="field__hint">
-                    One song per line, or separated by commas. Titles containing a comma need one song
-                    per line, or an explicit separator below.
-                </p>
-                <textarea
-                    id="inputTextareaQ"
-                    class="field__textarea"
-                    placeholder="Bohemian Rhapsody&#10;Smells Like Teen Spirit&#10;Hey, Soul Sister"
-                ></textarea>
-                <div class="actions">
-                    <button id="scrapeButtonQ" class="button button--primary">Proceed</button>
-                    <button id="stopButtonQ" class="button button--ghost hidden">Stop</button>
-                    <label class="field__inline" for="separatorQ">Split on</label>
-                    <select id="separatorQ" class="field__select">
+        <!--! Your List -->
+        <main id="composerQ" class="composer">
+            <label class="composer__title" for="inputTextareaQ">Which songs?</label>
+            <p class="composer__hint">
+                Write one per line, or drop in a playlist, spreadsheet or text file. Adding the artist
+                makes the match more reliable.
+            </p>
+            <textarea
+                id="inputTextareaQ"
+                class="composer__text"
+                spellcheck="false"
+                placeholder="Queen - Bohemian Rhapsody&#10;Smells Like Teen Spirit&#10;Hey, Soul Sister"
+            ></textarea>
+            <div class="composer__actions">
+                <button id="scrapeButtonQ" class="button button--primary">Look up songs</button>
+                <button id="importButtonQ" class="button">Open file</button>
+                <input
+                    id="importInputQ"
+                    type="file"
+                    class="hidden"
+                    accept=".m3u,.m3u8,.pls,.csv,.tsv,.txt"
+                />
+                <button id="exampleButtonQ" class="button button--quiet">Try an example</button>
+                <span class="composer__split">
+                    <label for="separatorQ">Split on</label>
+                    <select id="separatorQ" class="input">
                         <option value="auto" selected>Auto</option>
                         <option value="newline">New line</option>
                         <option value="comma">Comma</option>
                         <option value="semicolon">Semicolon</option>
                     </select>
-                    <span id="statusQ" class="status" aria-live="polite"></span>
-                </div>
-            </section>
+                </span>
+            </div>
+            <p id="composerStatusQ" class="status" aria-live="polite"></p>
+        </main>
 
-            <!--* Summary -->
-            <section id="summaryQ" class="card summary hidden">
-                <div class="summary__head">
-                    <h2 class="summary__title">Summary</h2>
-                    <div class="summary__actions">
-                        <button id="exportJsonQ" class="button button--ghost">Export JSON</button>
-                        <button id="exportCsvQ" class="button button--ghost">Export CSV</button>
-                        <span id="exportStatusQ" class="status" aria-live="polite"></span>
-                    </div>
-                </div>
-                <div id="summaryStatsQ" class="summary__stats"></div>
-                <div class="filter">
+        <!--! Results -->
+        <main id="resultsQ" class="results hidden">
+            <!--* The list at a glance -->
+            <section class="overview" aria-label="Summary">
+                <div id="wheelQ" class="overview__wheel"></div>
+                <div id="chartsQ" class="overview__charts"></div>
+            </section>
+            <details id="figuresQ" class="figures">
+                <summary>All figures</summary>
+                <div id="summaryStatsQ" class="figures__grid"></div>
+            </details>
+
+            <!--* Narrowing it down -->
+            <div class="tools">
+                <input
+                    id="filterInputQ"
+                    type="search"
+                    class="input tools__search"
+                    placeholder="Filter by title, artist, genre or key"
+                    aria-label="Filter songs"
+                />
+                <label class="tools__group">
+                    BPM
                     <input
-                        id="filterInputQ"
-                        type="search"
-                        class="field__input filter__search"
-                        placeholder="Filter by title, artist, genre, tag…"
-                        aria-label="Filter results"
+                        id="minBpmQ"
+                        type="number"
+                        class="input tools__bpm"
+                        min="0"
+                        max="400"
+                        placeholder="from"
+                        aria-label="Lowest BPM"
                     />
-                    <label class="field__inline" for="filterStatusQ">Show</label>
-                    <select id="filterStatusQ" class="field__select">
-                        <option value="all" selected>All</option>
+                    <input
+                        id="maxBpmQ"
+                        type="number"
+                        class="input tools__bpm"
+                        min="0"
+                        max="400"
+                        placeholder="to"
+                        aria-label="Highest BPM"
+                    />
+                </label>
+                <label class="tools__group">
+                    Show
+                    <select id="filterStatusQ" class="input">
+                        <option value="all" selected>All songs</option>
                         <option value="found">Found</option>
                         <option value="missed">Not found</option>
                         <option value="check">Worth checking</option>
+                        <option value="incomplete">Incomplete</option>
                     </select>
-                    <span id="filterCountQ" class="status" aria-live="polite"></span>
-                </div>
-            </section>
+                </label>
+                <button id="mixFilterQ" class="button hidden"></button>
+                <span id="filterCountQ" class="status" aria-live="polite"></span>
+                <button id="clearFilterQ" class="button button--quiet hidden">Clear filters</button>
+            </div>
 
-            <!--* Output -->
-            <section id="outputQ" class="output"></section>
+            <!--* The songs -->
+            <div class="library">
+                <div id="scrollerQ" class="library__list">
+                    <table id="tableQ" class="table" role="grid" tabindex="0" aria-label="Songs">
+                        <thead>
+                            <tr>
+                                <th class="col-song" data-sort="title"><button>Song</button></th>
+                                <th class="col-bpm" data-sort="bpm"><button>BPM</button></th>
+                                <th class="col-key" data-sort="key"><button>Key</button></th>
+                                <th class="col-level" data-sort="energy"><button>Energy</button></th>
+                                <th class="col-level" data-sort="dance"><button>Dance</button></th>
+                                <th class="col-mood" data-sort="mood"><button>Mood</button></th>
+                                <th class="col-year" data-sort="year"><button>Year</button></th>
+                                <th class="col-length" data-sort="length"><button>Length</button></th>
+                                <th class="col-genre" data-sort="genre"><button>Genre</button></th>
+                            </tr>
+                        </thead>
+                        <tbody id="rowsQ"></tbody>
+                    </table>
+                    <p id="emptyQ" class="library__empty hidden">No songs match these filters.</p>
+                </div>
+                <aside id="detailQ" class="detail hidden" aria-label="Selected song">
+                    <button id="closeDetailQ" class="button button--quiet detail__close">Close</button>
+                    <div id="detailBodyQ"></div>
+                </aside>
+            </div>
         </main>
     </body>
 </html>

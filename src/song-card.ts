@@ -1,15 +1,14 @@
 // SPDX-FileCopyrightText: 2025-2026 Kotvič
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { MoodField, SongRow, Summary } from './types.js'
+import type { FeatureField, MoodField, SongRow, Summary } from './types.js'
 
 //! Scope
 // The pure half of the renderer: given a row or a summary, hand back HTML. It
-// lives here rather than in renderer.js because renderer.js reaches for the
-// document and the preload bridge the moment it loads, which makes everything
-// in it unreachable from a test. These two functions hold the escaping
-// guarantees the whole output rests on, so they are the part most worth
-// covering.
+// lives apart from the renderer because that reaches for the document and the
+// preload bridge the moment it loads. The functions here and in table.ts hold
+// the escaping guarantees the whole output rests on, so they are the part most
+// worth covering.
 //! Constants
 // The classifiers worth naming on screen, in the order they read best. A
 // trait is listed only once it wins its own two-class model, so 0.5 is the
@@ -29,7 +28,10 @@ const MOOD_THRESHOLD = 0.5
 
 //! Dependencies
 import { escapeHtml } from './text.js'
-import { formatDuration } from './analysis.js'
+import { formatDuration, moodWord } from './analysis.js'
+import { toCamelotKey } from './camelot.js'
+import { externalLinks } from './links.js'
+import { coverImage, keyChip, meter } from './table.js'
 
 //! Helpers
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`
@@ -97,9 +99,47 @@ function summaryCells(summary: Summary): string[] {
         )
     }
 
+    if (summary.energy.mean !== null) {
+        cell(
+            'Average energy',
+            `${Math.round(summary.energy.mean * 100)}%`,
+            `${summary.energy.measured} known`
+        )
+    }
+
+    if (summary.danceability.mean !== null) {
+        cell(
+            'Average danceability',
+            `${Math.round(summary.danceability.mean * 100)}%`,
+            `${summary.danceability.measured} known`
+        )
+    }
+
     if (summary.keys.top.length) {
         const top = summary.keys.top[0]
-        cell('Common key', top.name, `${plural(top.count, 'song')} of ${summary.keys.analysed} analysed`)
+        const camelot = toCamelotKey(top.name)
+        cell(
+            'Common key',
+            camelot ? `${top.name} (${camelot})` : top.name,
+            `${plural(top.count, 'song')} of ${summary.keys.analysed} with a key`
+        )
+    }
+
+    if (summary.harmonicFlow.pairsAnalysed) {
+        const { compatible, pairsAnalysed } = summary.harmonicFlow
+        cell(
+            'Keys that flow',
+            `${compatible} of ${pairsAnalysed}`,
+            'neighbouring songs in compatible keys'
+        )
+    }
+
+    if (summary.tempoFlow.medianDeltaBpm !== null) {
+        cell(
+            'Tempo steps',
+            `${summary.tempoFlow.medianDeltaBpm} BPM`,
+            `typical change between songs, largest ${summary.tempoFlow.maxDeltaBpm}`
+        )
     }
 
     if (summary.loudness.measured) {
@@ -164,144 +204,204 @@ function summaryCells(summary: Summary): string[] {
         )
     }
 
-    // Both cells carry the analysed count, because the archive covers well under
-    // half a typical list and an average over a third of it should say so.
-    if (summary.moods.danceability !== null) {
-        const coverage = summary.audioMissing
-            ? `${summary.audioAnalysed} of ${summary.audioAnalysed + summary.audioMissing} analysed`
-            : `all ${summary.audioAnalysed} analysed`
+    // The archive covers well under half a typical list, and an average over a
+    // third of it should say so.
+    const strongest = (Object.keys(MOOD_LABELS) as MoodField[])
+        .filter((field) => summary.moods[field] !== null)
+        .sort((a, b) => summary.moods[b]! - summary.moods[a]!)[0]
 
-        cell('Danceability', `${Math.round(summary.moods.danceability * 100)}%`, coverage)
-
-        const strongest = (Object.keys(MOOD_LABELS) as MoodField[])
-            .filter((field) => summary.moods[field] !== null)
-            .sort((a, b) => summary.moods[b]! - summary.moods[a]!)[0]
-
-        if (strongest && summary.moods[strongest]! >= MOOD_THRESHOLD) {
-            cell(
-                'Mood',
-                MOOD_LABELS[strongest]!,
-                `${Math.round(summary.moods[strongest]! * 100)}% average`
-            )
-        }
+    if (strongest && summary.moods[strongest]! >= MOOD_THRESHOLD) {
+        cell(
+            'Mood',
+            MOOD_LABELS[strongest]!,
+            `${Math.round(summary.moods[strongest]! * 100)}% average, ${summary.audioAnalysed} analysed`
+        )
     }
     return cells
 }
 
 //! A Single Song
-function songCard(song: Pick<SongRow, 'query' | 'found'> & Partial<SongRow>): string {
-    const list = (values: string[] | null | undefined) =>
-        values && values.length ? escapeHtml(values.join(', ')) : '—'
-    const text = (value: unknown) =>
-        value === null || value === undefined || value === '' ? '—' : escapeHtml(value)
+const FEATURE_LABELS: [FeatureField, string][] = [
+    ['energy', 'Energy'],
+    ['danceability', 'Danceability'],
+    ['valence', 'Positivity'],
+    ['acousticness', 'Acoustic'],
+    ['instrumentalness', 'Instrumental'],
+    ['liveness', 'Live feel'],
+    ['speechiness', 'Spoken word']
+]
 
+const SOURCE_NAMES = {
+    deezer: 'Deezer',
+    reccobeats: 'ReccoBeats',
+    acousticbrainz: 'AcousticBrainz'
+}
+
+export interface DetailContext {
+    pending?: boolean
+    // Other songs in the list this one mixes with, best placed first.
+    mixes?: { index: number; row: SongRow }[]
+    // A new search cannot start while another one is running.
+    busy?: boolean
+}
+
+const MAX_MIXES = 6
+
+function searchAgain(song: Partial<SongRow>, busy: boolean): string {
+    return `<div class="retry">
+        <label class="retry__label" for="retryInputQ">Search for</label>
+        <input id="retryInputQ" class="input" type="text" value="${escapeHtml(song.query ?? '')}" spellcheck="false" />
+        <button class="button" data-action="retry"${busy ? ' disabled' : ''}>Look up again</button>
+    </div>`
+}
+
+function songDetail(
+    song: Pick<SongRow, 'query' | 'found'> & Partial<SongRow>,
+    { pending = false, mixes = [], busy = false }: DetailContext = {}
+): string {
     if (!song.found) {
-        return `<article class="song song--missed">
-               <h2 class="song__title">${text(song.query)}</h2>
-               <p class="song__note">${song.error ? `Failed: ${escapeHtml(song.error)}` : 'Not found on Deezer.'}</p>
-          </article>`
+        return `<h2 class="detail__title">${escapeHtml(song.query)}</h2>
+            <p class="detail__note">${
+                song.error
+                    ? `The search failed: ${escapeHtml(song.error)}`
+                    : 'Not found on Deezer. Check the spelling, or add the artist name.'
+            }</p>
+            ${searchAgain(song, busy)}`
     }
+
+    //* What needs a second look
+    const notes = []
+    if (song.matchConfidence === 'low') {
+        notes.push(`This is a loose match for “${escapeHtml(song.query)}”.`)
+    }
+    if (song.durationDisagrees) {
+        notes.push(
+            `MusicBrainz has this recording at ${formatDuration(song.mbDurationMs)}, so this may be a different version.`
+        )
+    }
+    if (song.incomplete && !pending) {
+        notes.push(
+            'A source did not answer, so some details are missing. Look it up again to fill them in.'
+        )
+    }
+
+    //* The four figures people came for
+    const fact = (label: string, value: string, detail = '') =>
+        `<div class="fact"><dt>${label}</dt><dd>${value}${detail ? `<span class="fact__detail">${escapeHtml(detail)}</span>` : ''}</dd></div>`
+
+    const facts = []
+    if (typeof song.bpm === 'number') facts.push(fact('BPM', String(Math.round(song.bpm))))
+    if (song.musicalKey) {
+        facts.push(
+            fact(
+                'Key',
+                keyChip(song.camelotKey ?? toCamelotKey(song.musicalKey)) || escapeHtml(song.musicalKey),
+                song.camelotKey ? song.musicalKey : ''
+            )
+        )
+    }
+    const word = moodWord(song.energy, song.valence)
+    if (word) facts.push(fact('Mood', word))
+    if (song.durationMs) facts.push(fact('Length', formatDuration(song.durationMs)))
+
+    const levels = FEATURE_LABELS.filter(([field]) => typeof song[field] === 'number').map(
+        ([field, label]) => `<dt>${label}</dt><dd>${meter(song[field]!, label)}</dd>`
+    )
+
+    //* Everything else
+    // Every trait that won its own model, strongest first.
+    const traits = (Object.entries(MOOD_LABELS) as [MoodField, string][])
+        .filter(([field]) => typeof song[field] === 'number' && song[field] >= MOOD_THRESHOLD)
+        .sort(([a], [b]) => song[b]! - song[a]!)
+        .map(([, label]) => label)
 
     // Deezer's date is the release it happens to serve, so show the original
     // alongside it whenever MusicBrainz disagrees.
     const deezerDate = (song.releaseDate || [])[0]
     const released =
-        song.originalReleaseDate && song.originalReleaseDate !== deezerDate
-            ? `${text(song.originalReleaseDate)} <span class="song__aside">(Deezer: ${text(deezerDate)})</span>`
-            : text(deezerDate || song.originalReleaseDate)
+        song.originalReleaseDate && deezerDate && song.originalReleaseDate !== deezerDate
+            ? `${song.originalReleaseDate} (this release: ${deezerDate})`
+            : deezerDate || song.originalReleaseDate
 
-    // Every trait that won its own model, strongest first, with danceability as
-    // a number since it is the one people compare between songs. A song the
-    // archive never analysed falls through to the em dash like any other gap.
-    const traits = Object.entries(MOOD_LABELS)
-        .filter(
-            ([field]) =>
-                typeof song[field as MoodField] === 'number' &&
-                song[field as MoodField]! >= MOOD_THRESHOLD
-        )
-        .sort((a, b) => song[b[0] as MoodField]! - song[a[0] as MoodField]!)
-        .map(([, label]) => label)
-
-    const moodLine =
-        typeof song.danceability === 'number'
-            ? [...traits, `${Math.round(song.danceability * 100)}% danceable`].join(', ')
-            : null
-
-    const albumLine = [
-        song.album,
-        song.releaseType || song.albumType,
-        ...(song.releaseSecondaryTypes || []),
-        song.label
-    ]
-        .filter(Boolean)
-        .join(' · ')
-
-    // Tempo, key and how the master was cut, which is the musical line as
-    // opposed to the catalogue one. The source is named where the archive
-    // filled a tempo Deezer never had.
-    const tempo =
-        song.bpm === null || song.bpm === undefined
-            ? null
-            : `${Math.round(song.bpm)}${song.bpmSource === 'acousticbrainz' ? ' (archive)' : ''}`
-
-    const soundLine = [
-        tempo ? `${tempo} BPM` : null,
-        song.musicalKey,
-        typeof song.gainDb === 'number' ? `${song.gainDb} dB` : null
-    ]
-        .filter(Boolean)
-        .join(' · ')
+    const loudness = [
+        typeof song.loudnessDb === 'number' ? `${song.loudnessDb} dB` : null,
+        typeof song.gainDb === 'number' ? `ReplayGain ${song.gainDb} dB` : null
+    ].filter(Boolean)
 
     // How widely known it is, from two sources that do not measure the same
     // thing, so neither is presented as the popularity.
-    const reachLine = [
+    const reach = [
         typeof song.listenCount === 'number'
             ? `${song.listenCount.toLocaleString()} listens on ListenBrainz`
             : null,
         typeof song.popularity === 'number' ? `Deezer rank ${song.popularity.toLocaleString()}` : null
+    ].filter(Boolean)
+
+    const sources = [
+        song.bpmSource ? `BPM from ${SOURCE_NAMES[song.bpmSource]}` : null,
+        song.keySource ? `key from ${SOURCE_NAMES[song.keySource]}` : null,
+        song.danceabilitySource ? `danceability from ${SOURCE_NAMES[song.danceabilitySource]}` : null
+    ].filter(Boolean)
+
+    const position =
+        song.trackNumber && song.albumTotalTracks
+            ? `track ${song.trackNumber} of ${song.albumTotalTracks}`
+            : null
+    const type = [song.releaseType || song.albumType, ...(song.releaseSecondaryTypes || [])].filter(
+        Boolean
+    )
+
+    const rows: [string, string | null | undefined][] = [
+        ['Album', [song.album, position].filter(Boolean).join(', ')],
+        ['Type', type.join(', ')],
+        ['Released', released],
+        ['Label', song.label],
+        ['Version', song.disambiguation],
+        ['Genres', (song.wikiGenres?.length ? song.wikiGenres : (song.deezerGenres ?? [])).join(', ')],
+        ['Tags', (song.tags ?? []).filter((tag) => !song.wikiGenres?.includes(tag)).join(', ')],
+        ['Sounds', traits.join(', ')],
+        ['Loudness', loudness.join(', ')],
+        ['Lyrics', song.explicit ? 'explicit' : null],
+        ['Reach', reach.join(', ')],
+        ['Credits', (song.credits ?? []).map((credit) => `${credit.name} (${credit.role})`).join(', ')],
+        ['ISRC', song.isrc],
+        ['Sources', sources.join(', ')]
     ]
-        .filter(Boolean)
-        .join(' · ')
 
-    const creditLine = (song.credits || []).map((credit) => `${credit.name} (${credit.role})`).join(', ')
+    const links = externalLinks(song).map(
+        ({ label, url }) => `<a class="link" href="${escapeHtml(url)}">${escapeHtml(label)}</a>`
+    )
 
-    // MusicBrainz saying outright that this is a live take, a remix or an edit,
-    // next to the two catalogues disagreeing about the length, which points at
-    // the same problem from the other side.
-    const versionLine = [
-        song.disambiguation,
-        song.durationDisagrees ? `MusicBrainz has it ${formatDuration(song.mbDurationMs)}` : null
-    ]
-        .filter(Boolean)
-        .join(' · ')
+    const mixList = mixes.slice(0, MAX_MIXES).map(
+        ({ index, row }) => `<li><button class="mix" data-select="${index}">
+                ${keyChip(row.camelotKey)}
+                <span class="mix__title">${escapeHtml(row.title)}</span>
+                <span class="mix__bpm">${Math.round(row.bpm!)}</span>
+            </button></li>`
+    )
 
-    // Deezer answers every query with its closest guess. A low score means this
-    // row is worth a second look, and saying so is the whole point of scoring.
-    // A middling one still shows in the export for anyone auditing a whole list.
-    const shaky =
-        song.matchConfidence === 'low'
-            ? `<p class="song__note">Loose match for “${text(song.query)}”. Worth checking.</p>`
-            : ''
-
-    return `<article class="song">
-          <h2 class="song__title">${text(song.title)}</h2>
-          ${shaky}
-          <dl class="song__meta">
-               <dt>Author</dt><dd>${text(song.author)}</dd>
-               <dt>Album</dt><dd>${text(albumLine)}</dd>
-               <dt>Released</dt><dd>${released}</dd>
-               <dt>Length</dt><dd>${text(formatDuration(song.durationMs))}</dd>
-               <dt>Sound</dt><dd>${text(soundLine)}</dd>
-               <dt>Mood</dt><dd>${text(moodLine)}</dd>
-               <dt>Version</dt><dd>${text(versionLine)}</dd>
-               <dt>Reach</dt><dd>${text(reachLine)}</dd>
-               <dt>Genres</dt><dd>${list(song.wikiGenres)}</dd>
-               <dt>Deezer genres</dt><dd>${list(song.deezerGenres)}</dd>
-               <dt>Tags</dt><dd>${list(song.tags)}</dd>
-               <dt>Credits</dt><dd>${text(creditLine)}</dd>
-               <dt>ISRC</dt><dd>${text(song.isrc)}</dd>
-          </dl>
-     </article>`
+    return `${coverImage(song.coverArt, 500)}
+        <h2 class="detail__title">${escapeHtml(song.title ?? song.query)}</h2>
+        <p class="detail__artist">${escapeHtml(song.author ?? 'Unknown artist')}</p>
+        ${notes.map((note) => `<p class="detail__note">${note}</p>`).join('')}
+        ${facts.length ? `<dl class="facts">${facts.join('')}</dl>` : ''}
+        ${levels.length ? `<dl class="levels">${levels.join('')}</dl>` : ''}
+        ${
+            mixList.length
+                ? `<h3 class="detail__heading">Mixes well with</h3><ul class="mixes">${mixList.join('')}</ul>
+                   ${mixes.length > MAX_MIXES ? `<button class="button button--small" data-action="mixes">Show all ${mixes.length}</button>` : ''}`
+                : ''
+        }
+        <dl class="about">${rows
+            .filter(([, value]) => value)
+            .map(([label, value]) => `<dt>${label}</dt><dd>${escapeHtml(value)}</dd>`)
+            .join('')}</dl>
+        ${pending ? '<p class="detail__pending">Still collecting genres and credits.</p>' : ''}
+        ${links.length ? `<p class="links">${links.join('')}</p>` : ''}
+        <details class="wrong"${song.matchConfidence === 'low' || song.incomplete ? ' open' : ''}>
+            <summary>Not the right song?</summary>
+            ${searchAgain(song, busy)}
+        </details>`
 }
 
-export { songCard, summaryCells, MOOD_LABELS, MOOD_THRESHOLD }
+export { songDetail, summaryCells, MOOD_LABELS, MOOD_THRESHOLD }

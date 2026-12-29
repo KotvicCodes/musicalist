@@ -5,7 +5,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { SongRow } from '../src/types.js'
-import { songCard, summaryCells } from '../src/song-card.js'
+import { songDetail, summaryCells } from '../src/song-card.js'
 import { summarise } from '../src/analysis.js'
 import { songRow } from './helpers.js'
 
@@ -17,14 +17,14 @@ const cells = (rows: SongRow[]) => summaryCells(summarise(rows)).join('')
 // genres and tags are community editable and land here as HTML, and index.html
 // describes its CSP as the backstop for the day one of them is not escaped.
 test('escapes a title that carries markup', () => {
-    const html = songCard(songRow({ title: '<img src=x onerror=alert(1)>' }))
+    const html = songDetail(songRow({ title: '<img src=x onerror=alert(1)>' }))
 
     assert.ok(!html.includes('<img'))
     assert.ok(html.includes('&lt;img'))
 })
 
 test('escapes a community-editable tag and genre', () => {
-    const html = songCard(
+    const html = songDetail(
         songRow({ tags: ['<script>alert(1)</script>'], wikiGenres: ['"><script>x</script>'] })
     )
 
@@ -33,7 +33,7 @@ test('escapes a community-editable tag and genre', () => {
 })
 
 test('escapes a production credit and a label', () => {
-    const html = songCard(
+    const html = songDetail(
         songRow({
             credits: [{ name: '<b>Roy</b>', role: 'producer' }],
             label: '<i>EMI</i>'
@@ -45,13 +45,13 @@ test('escapes a production credit and a label', () => {
 })
 
 test('escapes the query echoed back on a missed song', () => {
-    const html = songCard({ query: '<script>alert(1)</script>', found: false })
+    const html = songDetail({ query: '<script>alert(1)</script>', found: false })
 
     assert.ok(!html.includes('<script>'))
 })
 
 test('escapes a MusicBrainz disambiguation note', () => {
-    const html = songCard(songRow({ disambiguation: '<svg onload=alert(1)>' }))
+    const html = songDetail(songRow({ disambiguation: '<svg onload=alert(1)>' }))
 
     assert.ok(!html.includes('<svg'))
 })
@@ -65,73 +65,71 @@ test('escapes labels and values in the summary', () => {
 
 //! Missed Songs
 test('a missed song says so instead of showing empty fields', () => {
-    const html = songCard({ query: 'asdkjhaskdjh', found: false })
+    const html = songDetail({ query: 'asdkjhaskdjh', found: false })
 
-    assert.ok(html.includes('song--missed'))
+    assert.ok(html.includes('asdkjhaskdjh'))
+    assert.ok(!html.includes('<dl'))
     assert.ok(html.includes('Not found on Deezer'))
 })
 
 test('a failed song shows why it failed', () => {
-    const html = songCard({ query: 'One', found: false, error: 'Deezer did not answer in time.' })
+    const html = songDetail({ query: 'One', found: false, error: 'Deezer did not answer in time.' })
 
     assert.ok(html.includes('Deezer did not answer in time.'))
 })
 
 //! Gaps
-test('shows an em dash for every field the sources had nothing for', () => {
-    const html = songCard(
-        songRow({
-            bpm: null,
-            musicalKey: null,
-            gainDb: null,
-            listenCount: null,
-            popularity: null,
-            credits: [],
-            disambiguation: null,
-            durationDisagrees: null
-        })
+test('leaves out what the sources had nothing for', () => {
+    const html = songDetail(
+        songRow({ bpm: null, listenCount: null, popularity: null, credits: [], label: null })
     )
 
-    // one per empty row, rather than a blank cell that reads as a real value
-    assert.ok(html.includes('—'))
+    for (const label of ['BPM', 'Key', 'Energy', 'Reach', 'Credits', 'Label']) {
+        assert.ok(!html.includes(`<dt>${label}</dt>`), label)
+    }
     assert.ok(!html.includes('null'))
     assert.ok(!html.includes('undefined'))
+    assert.ok(!html.includes('NaN'))
 })
 
-test('never prints a zero as if it were missing data', () => {
+test('never hides a zero as if it were missing data', () => {
     // 0 is a real gain, a real danceability and a real listen count
-    const html = songCard(songRow({ gainDb: 0, danceability: 0, listenCount: 0 }))
+    const html = songDetail(songRow({ gainDb: 0, danceability: 0, listenCount: 0 }))
 
     assert.ok(html.includes('0 dB'))
-    assert.ok(html.includes('0% danceable'))
+    assert.match(html, /Danceability<\/dt><dd><span class="level"><meter[^>]*value="0"/)
+    assert.ok(html.includes('0 listens'))
 })
 
-//! New Fields
-test('shows tempo, key and gain on one line', () => {
-    const html = songCard(songRow({ bpm: 143.9, musicalKey: 'B flat major', gainDb: -8.2 }))
+//! Fields
+test('shows tempo, key and the audio features', () => {
+    const html = songDetail(
+        songRow({ bpm: 143.9, musicalKey: 'A minor', camelotKey: '8A', energy: 0.73, valence: 0.33 })
+    )
 
-    assert.ok(html.includes('144 BPM'))
-    assert.ok(html.includes('B flat major'))
-    assert.ok(html.includes('-8.2 dB'))
+    assert.ok(html.includes('<dt>BPM</dt><dd>144'))
+    assert.ok(html.includes('8A'))
+    assert.ok(html.includes('A minor'))
+    assert.ok(html.includes('value="73"'))
+    assert.ok(html.includes('Intense'))
 })
 
-test('says when the tempo came from the archive rather than Deezer', () => {
-    const fromArchive = songCard(songRow({ bpm: 143.2, bpmSource: 'acousticbrainz' }))
-    const fromDeezer = songCard(songRow({ bpm: 143.9, bpmSource: 'deezer' }))
+test('names the source of a figure that several could have supplied', () => {
+    const html = songDetail(songRow({ bpmSource: 'acousticbrainz', keySource: 'reccobeats' }))
 
-    assert.ok(fromArchive.includes('(archive)'))
-    assert.ok(!fromDeezer.includes('(archive)'))
+    assert.ok(html.includes('BPM from AcousticBrainz'))
+    assert.ok(html.includes('key from ReccoBeats'))
 })
 
 test('shows both popularity signals without conflating them', () => {
-    const html = songCard(songRow({ listenCount: 91_204, popularity: 892_145 }))
+    const html = songDetail(songRow({ listenCount: 91_204, popularity: 892_145 }))
 
     assert.ok(html.includes('ListenBrainz'))
     assert.ok(html.includes('Deezer rank'))
 })
 
 test('shows the version note and the length MusicBrainz disagrees with', () => {
-    const html = songCard(
+    const html = songDetail(
         songRow({ disambiguation: 'live', durationDisagrees: true, mbDurationMs: 412_000 })
     )
 
@@ -140,15 +138,37 @@ test('shows the version note and the length MusicBrainz disagrees with', () => {
 })
 
 test('flags a loose match and leaves a confident one alone', () => {
-    const loose = songCard(songRow({ matchConfidence: 'low', query: 'Bohemain Rhapsody' }))
-    const confident = songCard(songRow({ matchConfidence: 'high' }))
+    const loose = songDetail(songRow({ matchConfidence: 'low', query: 'Bohemain Rhapsody' }))
+    const confident = songDetail(songRow({ matchConfidence: 'high' }))
 
-    assert.ok(loose.includes('Worth checking'))
-    assert.ok(!confident.includes('Worth checking'))
+    assert.ok(loose.includes('loose match'))
+    assert.ok(!confident.includes('loose match'))
 })
 
-test('puts the label on the album line', () => {
-    assert.ok(songCard(songRow({ label: 'EMI' })).includes('EMI'))
+test('says a source gave up only once the run is over', () => {
+    const row = songRow({ incomplete: true })
+
+    assert.ok(songDetail(row).includes('did not answer'))
+    assert.ok(!songDetail(row, { pending: true }).includes('did not answer'))
+})
+
+test('links only to sites the app is willing to open', () => {
+    const html = songDetail(
+        songRow({
+            links: { wikidata: 'https://www.wikidata.org/wiki/Q1', discogs: 'https://example.com/x' }
+        })
+    )
+
+    assert.ok(html.includes('https://www.wikidata.org/wiki/Q1'))
+    assert.ok(html.includes('https://musicbrainz.org/recording/'))
+    assert.ok(!html.includes('example.com'))
+})
+
+test('offers the search again with the original words, safely quoted', () => {
+    const html = songDetail({ query: '"><img src=x>', found: false })
+
+    assert.ok(html.includes('value="&quot;&gt;&lt;img src=x&gt;"'))
+    assert.ok(songDetail(songRow(), { busy: true }).includes('data-action="retry" disabled'))
 })
 
 //! Summary
@@ -159,7 +179,8 @@ test('reports the new dimensions once there is data for them', () => {
     ])
 
     assert.ok(html.includes('Common key'))
-    assert.ok(html.includes('A minor'))
+    assert.ok(html.includes('A minor (8A)'))
+    assert.ok(html.includes('Keys that flow'))
     assert.ok(html.includes('Master loudness'))
     assert.ok(html.includes('Median listens'))
     assert.ok(html.includes('Top label'))

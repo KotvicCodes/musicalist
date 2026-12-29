@@ -195,3 +195,26 @@ test('names the three bands', () => {
     assert.equal(confidenceOf(0.7), 'medium')
     assert.equal(confidenceOf(0.5), 'low')
 })
+
+//! Stand-ins
+test('prefers the song to a ringtone that quotes the whole search', () => {
+    const picked = pickBestHit('APT. ROSE Bruno Mars', [
+        { title: 'APT.', artist: { name: 'Rose' } },
+        {
+            title: 'APT. - Rosé & Bruno Mars (Marimba Ringtone) (Ringtone)',
+            artist: { name: 'Anime Ringtones' }
+        }
+    ])
+
+    assert.equal(picked?.hit.artist?.name, 'Rose')
+})
+
+test('still finds a karaoke version for somebody who asked for one', () => {
+    const picked = pickBestHit('Halo karaoke', [
+        { title: 'Halo', artist: { name: 'Beyoncé' } },
+        { title: 'Halo (Karaoke Version)', artist: { name: 'Sing King Karaoke' } }
+    ])
+
+    assert.equal(picked?.hit.artist?.name, 'Sing King Karaoke')
+    assert.equal(picked?.confidence, 'high')
+})

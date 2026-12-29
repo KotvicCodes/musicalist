@@ -119,6 +119,19 @@ function overlap(needles: Set<string>, haystack: Set<string>): number {
 const COVERAGE_WEIGHT = 0.75
 const TIGHTNESS_WEIGHT = 0.25
 
+// Karaoke versions, ringtones and tributes put the whole search into their own
+// title, original artist included, so on words alone they beat the song itself.
+// Half marks is enough for any real answer to win while leaving one of these
+// standing, marked as doubtful, when it is all there is.
+const STAND_IN =
+    /\b(?:karaoke|ringtones?|tribute|made famous|originally performed|(?:in the )?style of|cover version)\b/i
+const STAND_IN_FACTOR = 0.5
+
+function isStandIn(query: string, hit: DeezerTrack | null): boolean {
+    const text = [hit?.title, hit?.artist?.name, hit?.album?.title].join(' ')
+    return STAND_IN.test(text) && !STAND_IN.test(query)
+}
+
 function scoreHit(query: string, hit: DeezerTrack | null): number {
     const asked = tokenise(query)
     const title = tokenise(hit && hit.title)
@@ -128,7 +141,9 @@ function scoreHit(query: string, hit: DeezerTrack | null): number {
     const coverage = overlap(asked, offered)
     const tightness = overlap(title, asked)
 
-    return Math.round((coverage * COVERAGE_WEIGHT + tightness * TIGHTNESS_WEIGHT) * 100) / 100
+    const score = coverage * COVERAGE_WEIGHT + tightness * TIGHTNESS_WEIGHT
+
+    return Math.round(score * (isStandIn(query, hit) ? STAND_IN_FACTOR : 1) * 100) / 100
 }
 
 //! Confidence

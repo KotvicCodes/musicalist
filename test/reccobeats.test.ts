@@ -89,6 +89,20 @@ test('tells an outage apart from a song it does not have', async (t) => {
     assert.equal((await audioFeatures(['USUG11904206'])).size, 0)
 })
 
+test('holds the other requests back even after its own last attempt', async (t) => {
+    const fetch = stubFetch((_url, _options, index) =>
+        index < 3
+            ? response({}, { status: 429, headers: { 'Retry-After': '2' } })
+            : response({ content: [entry()] })
+    )
+    t.after(fetch.restore)
+
+    await assert.rejects(() => audioFeatures(['USUG11904206']))
+    await audioFeatures(['USUG11904206'])
+
+    assert.ok(fetch.calls[3].at - fetch.calls[2].at >= 1900)
+})
+
 test('sends the recording code and nothing about the search', async (t) => {
     const fetch = stubFetch(() => response({ content: [] }))
     t.after(fetch.restore)

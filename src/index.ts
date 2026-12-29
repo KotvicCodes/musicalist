@@ -126,9 +126,11 @@ ipcMain.handle(
                 signal: controller.signal,
                 memory,
                 fresh,
-                // stream rows back to the renderer as they fill in
+                // Stream rows back to the renderer as they fill in. A run that has
+                // been replaced says nothing more, because its places in the list
+                // now belong to other songs.
                 onProgress: (updates) => {
-                    if (!event.sender.isDestroyed()) {
+                    if (currentRun === controller && !event.sender.isDestroyed()) {
                         event.sender.send('lookup-progress', updates)
                     }
                 }

@@ -79,10 +79,11 @@ async function request(
             })
 
         if (result.waitMs === undefined) return result.body
-        if (attempt === MAX_ATTEMPTS) break
 
+        // The other requests wait even when this one has run out of attempts.
         const waitMs = Math.min(result.waitMs, MAX_RETRY_WAIT_MS)
         limiter.pause(waitMs)
+        if (attempt === MAX_ATTEMPTS) break
         await sleep(waitMs, signal)
         if (signal?.aborted) break
     }

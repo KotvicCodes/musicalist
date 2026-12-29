@@ -236,16 +236,30 @@ const firstSubmission = (bulk: Bulk, id: string): ArchiveResponse | null => bulk
 function createClient() {
     let silent = 0
 
-    async function ask(path: string, signal?: AbortSignal): Promise<Bulk> {
-        if (silent >= MAX_SILENT) return {}
-        const body = await request<Bulk>(`${API_BASE}/${path}`, signal)
-        silent = body === undefined ? silent + 1 : 0
-        return body ?? {}
+    // Ends the requests still waiting once the archive is given up on, so they do
+    // not each sit out a deadline of their own.
+    const gone = new AbortController()
+
+    // Recordings the archive was asked about and never answered for, as opposed to
+    // ones it does not hold.
+    const unanswered = new Set<string>()
+
+    async function ask(path: string, ids: string[], signal?: AbortSignal): Promise<Bulk> {
+        const ends = signal ? AbortSignal.any([signal, gone.signal]) : gone.signal
+        const body = ends.aborted ? undefined : await request<Bulk>(`${API_BASE}/${path}`, ends)
+        if (body !== undefined) {
+            silent = 0
+            return body ?? {}
+        }
+        for (const id of ids) unanswered.add(id)
+        silent += 1
+        if (silent >= MAX_SILENT) gone.abort()
+        return {}
     }
 
     // At most BATCH_SIZE recordings. Ones the archive has never seen are absent.
     async function load(ids: string[], signal?: AbortSignal): Promise<Map<string, ArchiveEntry>> {
-        const highLevel = await ask(`high-level?recording_ids=${ids.join(';')}`, signal)
+        const highLevel = await ask(`high-level?recording_ids=${ids.join(';')}`, ids, signal)
         const held = ids.filter((id) => firstSubmission(highLevel, id))
         // The archive holds both halves of a recording or neither, so only the
         // ones that just answered are worth a second question.
@@ -253,6 +267,7 @@ function createClient() {
 
         const lowLevel = await ask(
             `low-level?recording_ids=${held.join(';')}&features=${LOW_LEVEL_FIELDS}`,
+            held,
             signal
         )
         return new Map(
@@ -266,7 +281,7 @@ function createClient() {
         )
     }
 
-    return { load }
+    return { load, unanswered: unanswered as ReadonlySet<string> }
 }
 
 //! Export

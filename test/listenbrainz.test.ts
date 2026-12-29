@@ -106,21 +106,28 @@ test('makes no request at all for a run with no recording ids', async (t) => {
 })
 
 //! Failures
-// Popularity sits on top of a row that is already complete, so nothing here is
-// allowed to cost the run.
-test('an outage costs the counts, not the songs', async (t) => {
+// The lookup keeps the row either way. What it needs to know is whether asking
+// again could help.
+test('an outage is not mistaken for a song nobody plays', async (t) => {
     const fetch = stubFetch(() => {
         throw new Error('ECONNRESET')
     })
     t.after(fetch.restore)
 
-    assert.equal((await popularity(['f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19'])).size, 0)
+    await assert.rejects(popularity(['f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19']), {
+        name: 'UnavailableError'
+    })
 })
 
-test('an HTTP failure costs the counts, not the songs', async (t) => {
-    const fetch = stubFetch(() => response({}, { status: 503 }))
+test('tells a service that is down from one refusing the question', async (t) => {
+    let status = 503
+    const fetch = stubFetch(() => response({}, { status }))
     t.after(fetch.restore)
 
+    await assert.rejects(popularity(['f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19']), {
+        name: 'UnavailableError'
+    })
+    status = 400
     assert.equal((await popularity(['f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19'])).size, 0)
 })
 

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 
 import './fast-clock.js'
 import {
+    startRun,
     resolveIsrcs,
     searchRecording,
     lookupRecording,
@@ -757,20 +758,25 @@ test('waits as long as it is told to before asking for anything else', async (t)
     assert.ok(fetch.calls[2].at - fetch.calls[0].at >= 2900)
 })
 
-test('gives up on a service that refuses everybody, for the whole queue at once', async (t) => {
-    const fetch = stubFetch(() => busy())
+test('gives up on a service that refuses everybody, for the rest of the run', async (t) => {
+    let down = true
+    const fetch = stubFetch(() => (down ? busy() : response(recording())))
     t.after(fetch.restore)
+    t.after(startRun)
 
     const results = await Promise.allSettled(Array.from({ length: 30 }, () => request(LOOKUP)))
 
     assert.ok(results.every(({ status }) => status === 'rejected'))
-    assert.ok(fetch.calls.length >= 45 && fetch.calls.length <= 48, String(fetch.calls.length))
-})
+    const { length } = fetch.calls
+    assert.ok(length >= 60 && length <= 63, String(length))
 
-test('starts over after giving up, so trying again is worth something', async (t) => {
-    const fetch = stubFetch((_url, _options, index) => (index < 2 ? busy() : response(recording())))
-    t.after(fetch.restore)
+    // A song that gets there later does not sit through the outage again.
+    await assert.rejects(request(LOOKUP), { name: 'UnavailableError' })
+    assert.equal(fetch.calls.length, length)
 
+    // Trying again is a new run, and worth something.
+    startRun()
+    down = false
     assert.ok(await request(LOOKUP))
 })
 

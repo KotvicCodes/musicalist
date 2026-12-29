@@ -140,6 +140,20 @@ test('stops asking once the archive has gone silent', async (t) => {
     assert.equal(fetch.calls.length, 2)
 })
 
+test('lets go of what is already waiting once the archive has gone silent', async (t) => {
+    const fetch = stubFetch(() => {
+        throw new Error('socket hang up')
+    })
+    t.after(fetch.restore)
+
+    const client = createClient()
+    const ids = Array.from({ length: 6 }, (_, index) => `recording-${index}`)
+    await Promise.all(ids.map((id) => client.load([id])))
+
+    assert.ok(fetch.calls.length <= 3, String(fetch.calls.length))
+    assert.deepEqual([...client.unanswered].sort(), ids)
+})
+
 test('a refusal is an answer, so it does not count as silence', async (t) => {
     const fetch = stubFetch(() => response({}, { status: 404 }))
     t.after(fetch.restore)
@@ -148,6 +162,7 @@ test('a refusal is an answer, so it does not count as silence', async (t) => {
     for (let batch = 0; batch < 3; batch += 1) await client.load([FIRST])
 
     assert.equal(fetch.calls.length, 3)
+    assert.equal(client.unanswered.size, 0)
 })
 
 //! Deadlines

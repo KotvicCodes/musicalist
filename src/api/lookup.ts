@@ -248,6 +248,7 @@ async function lookupSongs(
     }
 
     //* Services
+    musicbrainz.startRun()
     const deezer = createClient()
     const archive = acousticbrainz.createClient()
 
@@ -308,7 +309,12 @@ async function lookupSongs(
             const [id] = ids
             if (!id) return
 
-            const extras = Promise.all([
+            recordingIds = ids
+
+            // All three are waited for whatever happens to the others, because an
+            // answer arriving after the run has returned would have no row to go to.
+            const parts = await Promise.allSettled([
+                musicbrainz.lookupRecording(id, running).then((enrichment) => learn({ enrichment })),
                 Promise.all(ids.map((candidate) => analyses.load(candidate))).then((entries) => {
                     const entry = entries.find(Boolean)
                     if (entry) learn({ archive: entry })
@@ -317,17 +323,24 @@ async function lookupSongs(
                     if (counts) learn({ counts })
                 })
             ])
-            learn({ enrichment: await musicbrainz.lookupRecording(id, running) })
-            await extras
+            const failed = parts.find((part) => part.status === 'rejected')
+            if (failed) throw failed.reason
         }
 
-        const isrc = match.track.isrc
+        // The search hit nearly always carries the recording code. When it does
+        // not, the other services wait for the track detail, which may.
+        let recordingIds: string[] = []
+        const completed = deezer.complete(match, { signal: running })
+        const coded = match.track.isrc
+            ? Promise.resolve(match.track)
+            : completed.catch(() => match.track)
         const outcomes = await Promise.allSettled([
-            deezer.complete(match, { signal: running }).then((track) => learn({ track })),
-            fetchFeatures(isrc),
-            fetchRecording(match.track)
+            completed.then((track) => learn({ track })),
+            coded.then(({ isrc }) => fetchFeatures(isrc)),
+            coded.then(fetchRecording)
         ])
         if (outcomes.some((outcome) => outcome.status === 'rejected')) giveUp()
+        const isrc = answers.track?.isrc
 
         // A pressing ReccoBeats has never seen often has a sibling it has, and
         // MusicBrainz has just listed every code the recording was issued under.
@@ -338,6 +351,17 @@ async function lookupSongs(
                 .catch(giveUp)
             const [found] = known?.values() ?? []
             if (found) learn({ features: found })
+        }
+
+        // The archive is unreachable so often that its silence alone does not make
+        // a row incomplete. It does when the row lacks something the archive might
+        // have had and nobody else did.
+        const { musicalKey, danceability } = rows[index] ?? {}
+        if (
+            (musicalKey === null || danceability === null) &&
+            recordingIds.some((id) => archive.unanswered.has(id))
+        ) {
+            giveUp()
         }
     }
 

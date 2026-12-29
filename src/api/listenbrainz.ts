@@ -27,9 +27,16 @@ const REQUEST_TIMEOUT_MS = 15000
 const BATCH_SIZE = 100
 
 //! Request
-// Same contract as the MusicBrainz and AcousticBrainz clients: popularity is a
-// bonus on top of a row that is already complete, so every failure resolves to
-// null rather than throwing.
+// "Nobody has listened" and "ListenBrainz did not answer" look the same on a row
+// but only the second is worth trying again, so an outage throws and a refusal of
+// this particular question is null.
+class UnavailableError extends Error {
+    constructor() {
+        super('ListenBrainz did not answer.')
+        this.name = 'UnavailableError'
+    }
+}
+
 async function request(
     path: string,
     payload: { recording_mbids: string[] },
@@ -47,10 +54,10 @@ async function request(
             body: JSON.stringify(payload),
             signal: signal ? AbortSignal.any([signal, deadline]) : deadline
         })
-        if (!response.ok) return null
-        return await response.json()
+        if (response.status === 429 || response.status >= 500) throw new UnavailableError()
+        return response.ok ? await response.json() : null
     } catch {
-        return null
+        throw new UnavailableError()
     }
 }
 
@@ -96,4 +103,4 @@ async function popularity(
 }
 
 //! Export
-export { popularity, extractCounts, BATCH_SIZE }
+export { UnavailableError, popularity, extractCounts, BATCH_SIZE }

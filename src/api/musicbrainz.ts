@@ -37,7 +37,7 @@ const BUSY_STATUS = 503
 // bad luck. What matters is whether the service answers anybody, so requests keep
 // trying, never faster than the gap above, until this many in a row were refused
 // across all of them.
-const MAX_REFUSALS = 45
+const MAX_REFUSALS = 60
 
 const MAX_BUSY_WAIT_MS = 10_000
 
@@ -117,9 +117,16 @@ class UnavailableError extends Error {
 
 let refusals = 0
 
-// Ends every waiting request at once when the service is given up on, so the rest
-// of a long list does not queue for a refusal each.
+// Ends every waiting request at once when the service is given up on, and turns
+// away the ones that follow, so the rest of a long list does not sit through the
+// same outage again.
 let outage = new AbortController()
+
+// Each run gives the service a new chance.
+function startRun(): void {
+    refusals = 0
+    outage = new AbortController()
+}
 
 async function request<T = Recording>(
     url: string,
@@ -162,11 +169,7 @@ async function request<T = Recording>(
         // service, and asking about another song would get the same answer.
         limiter.pause(result.waitMs)
         refusals += 1
-        if (refusals >= MAX_REFUSALS) {
-            refusals = 0
-            outage.abort()
-            outage = new AbortController()
-        }
+        if (refusals >= MAX_REFUSALS) outage.abort()
     }
     throw new UnavailableError()
 }
@@ -461,6 +464,7 @@ async function lookupRecording(id: string, signal?: AbortSignal): Promise<Enrich
 
 //! Export
 export {
+    startRun,
     resolveIsrcs,
     searchRecording,
     lookupRecording,

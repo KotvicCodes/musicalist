@@ -561,6 +561,73 @@ test('a popularity outage costs the counts, not the run', async (t) => {
 
     assert.equal(row.found, true)
     assert.equal(row.listenCount, null)
+    // Asking again could fill it in, so the row says so.
+    assert.equal(row.incomplete, true)
+})
+
+//! Sources That Do Not Answer
+// Puts something in front of the stub for the addresses that contain `part`.
+function intercept(part: string, handler: (pass: () => Promise<Response>) => Promise<Response>) {
+    const pass = globalThis.fetch
+    globalThis.fetch = (url, options) =>
+        String(url).includes(part) ? handler(() => pass(url, options)) : pass(url, options)
+}
+
+test('an archive that is down only matters to a song that needed it', async (t) => {
+    const down = async () => {
+        throw new Error('ECONNRESET')
+    }
+    const covered = stubEverything({
+        tracks: { One: deezerTrack({ id: 1 }) },
+        features: { danceability: 0.5, key: 9, mode: 0, tempo: 120 }
+    })
+    intercept('acousticbrainz.org', down)
+    const [complete] = await lookupSongs(['One'])
+    covered.restore()
+    assert.equal(complete.musicalKey, 'A minor')
+    assert.equal(complete.incomplete, false)
+
+    const uncovered = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) } })
+    t.after(uncovered.restore)
+    intercept('acousticbrainz.org', down)
+    const [lacking] = await lookupSongs(['One'])
+    assert.equal(lacking.incomplete, true)
+})
+
+test('waits for a slow archive even when the recording lookup failed', async (t) => {
+    const fetch = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) }, audio: { danceable: 0.9 } })
+    t.after(fetch.restore)
+    intercept(`/recording/${ID}`, async () => response({}, { status: 500 }))
+    intercept('acousticbrainz.org', async (pass) => {
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        return pass()
+    })
+
+    let updates = 0
+    const [row] = await lookupSongs(['One'], { onProgress: () => void (updates += 1) })
+    const heard = updates
+    await new Promise((resolve) => setTimeout(resolve, 6000))
+
+    assert.equal(row.danceability, 0.9)
+    assert.equal(row.incomplete, true)
+    assert.equal(updates, heard)
+})
+
+test('uses the recording code from the track detail when the search left it out', async (t) => {
+    const fetch = stubEverything({
+        tracks: { One: deezerTrack({ id: 1 }) },
+        features: { energy: 0.7 }
+    })
+    t.after(fetch.restore)
+    intercept('api.deezer.com/search', async () =>
+        response({ data: [deezerHit({ id: 1, title: 'One', isrc: undefined })] })
+    )
+
+    const [row] = await lookupSongs(['One'])
+
+    assert.equal(row.isrc, 'GBUM71029604')
+    assert.equal(row.energy, 0.7)
+    assert.ok(fetch.calls.some(({ url }) => /query=isrc/.test(url)))
 })
 
 //! Row-level Failure Messages

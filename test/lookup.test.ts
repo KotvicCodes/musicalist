@@ -5,9 +5,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import './fast-clock.js'
-import { lookupSongs as runSongs, assembleRow, blankRow, compareDurations } from '../src/api/lookup.js'
+import { lookupSongs as runSongs, assembleRow, blankRow } from '../src/api/lookup.js'
 import type { RowUpdate, SongRow } from '../src/types.js'
 import type { DeezerTrack } from '../src/api/types.js'
+import { compareDurations } from '../src/duration.js'
 import { FALLBACK } from '../src/failure.js'
 import { mapTrack } from '../src/api/deezer.js'
 import { emptyAnalysis, emptyFeatures } from '../src/api/acousticbrainz.js'
@@ -592,6 +593,23 @@ test('an archive that is down only matters to a song that needed it', async (t) 
     intercept('acousticbrainz.org', down)
     const [lacking] = await lookupSongs(['One'])
     assert.equal(lacking.incomplete, true)
+})
+
+test('a tempo only the archive might have counts as needing it', async (t) => {
+    const fetch = stubEverything({
+        tracks: { One: deezerTrack({ id: 1, bpm: 0 }) },
+        features: { danceability: 0.5, key: 9, mode: 0 }
+    })
+    t.after(fetch.restore)
+    intercept('acousticbrainz.org', async () => {
+        throw new Error('ECONNRESET')
+    })
+
+    const [row] = await lookupSongs(['One'])
+
+    assert.equal(row.bpm, null)
+    assert.equal(row.danceability, 0.5)
+    assert.equal(row.incomplete, true)
 })
 
 test('waits for a slow archive even when the recording lookup failed', async (t) => {

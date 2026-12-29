@@ -43,10 +43,17 @@ export interface FakeServices {
     musicbrainzBusy: boolean
     // Set to make every request fail the way a missing connection does.
     offline: boolean
+    // Set to make Deezer find nothing, whatever is asked.
+    nothingFound: boolean
 }
 
 export function installFakeServices(): FakeServices {
-    const state: FakeServices = { calls: [], musicbrainzBusy: false, offline: false }
+    const state: FakeServices = {
+        calls: [],
+        musicbrainzBusy: false,
+        offline: false,
+        nothingFound: false
+    }
 
     globalThis.fetch = async (input, options) => {
         const url = new URL(String(input))
@@ -55,7 +62,7 @@ export function installFakeServices(): FakeServices {
 
         switch (url.hostname) {
             case 'api.deezer.com':
-                return json(deezer(url))
+                return json(state.nothingFound ? { data: [] } : deezer(url))
             case 'cdn-images.dzcdn.net':
                 return new Response(PNG, { headers: { 'Content-Type': 'image/png' } })
             case 'api.reccobeats.com':

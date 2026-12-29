@@ -407,7 +407,9 @@ function renderDetail(): void {
     // typed is carried over.
     const next = changed && input ? retryInput() : null
     if (!input || !next) return
-    if (opened) next.closest('details')!.open = true
+    // A song that is no longer found has the box in the open, not inside details.
+    const around = next.closest('details')
+    if (opened && around) around.open = true
     next.value = input.value
     if (focused) {
         next.focus({ preventScroll: true })

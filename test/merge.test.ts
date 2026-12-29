@@ -45,3 +45,20 @@ test('never mixes two songs', () => {
     assert.equal(keepKnown(null, other, true), other)
     assert.equal(keepKnown(before, blankRow('Song'), true).found, false)
 })
+
+test('compares the lengths it ends up with, not the ones it started from', () => {
+    const lengths = { durationMs: 354_000, mbDurationMs: 354_000 }
+    const old = songRow({ ...lengths, durationGapMs: 0, durationDisagrees: false })
+    const after = songRow({
+        durationMs: 400_000,
+        mbDurationMs: null,
+        durationGapMs: null,
+        durationDisagrees: null,
+        incomplete: true
+    })
+    const row = keepKnown(old, after, false)
+
+    assert.equal(row.mbDurationMs, 354_000)
+    assert.equal(row.durationGapMs, 46_000)
+    assert.equal(row.durationDisagrees, true)
+})

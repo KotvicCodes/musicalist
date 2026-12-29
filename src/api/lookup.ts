@@ -5,7 +5,6 @@ import type {
     AudioFeatures,
     AudioSource,
     Counts,
-    DurationComparison,
     Enrichment,
     MatchedTrack,
     RowUpdate,
@@ -21,23 +20,8 @@ import * as listenbrainz from './listenbrainz.js'
 import * as reccobeats from './reccobeats.js'
 import { createBatcher } from './batcher.js'
 import { toCamelotKey } from '../camelot.js'
+import { compareDurations } from '../duration.js'
 import { describeFailure } from '../failure.js'
-
-//! Duration Cross-check
-// A studio original and a live take of the same song rarely agree within a few
-// seconds. Deezer's duration and MusicBrainz's are both already in hand, so
-// comparing them is the cheapest wrong-match detector there is: no request, no
-// heuristic, just two independent sources disagreeing about the same recording.
-const DURATION_TOLERANCE_MS = 5000
-
-function compareDurations(deezerMs: unknown, mbMs: unknown): DurationComparison {
-    if (typeof deezerMs !== 'number' || typeof mbMs !== 'number' || deezerMs <= 0 || mbMs <= 0) {
-        return { durationGapMs: null, durationDisagrees: null }
-    }
-
-    const gap = Math.abs(deezerMs - mbMs)
-    return { durationGapMs: gap, durationDisagrees: gap > DURATION_TOLERANCE_MS }
-}
 
 //! Blank Row
 // A song Deezer cannot find still gets a row, so the output lines up with the
@@ -356,9 +340,9 @@ async function lookupSongs(
         // The archive is unreachable so often that its silence alone does not make
         // a row incomplete. It does when the row lacks something the archive might
         // have had and nobody else did.
-        const { musicalKey, danceability } = rows[index] ?? {}
+        const { bpm, musicalKey, danceability } = rows[index] ?? {}
         if (
-            (musicalKey === null || danceability === null) &&
+            [bpm, musicalKey, danceability].includes(null) &&
             recordingIds.some((id) => archive.unanswered.has(id))
         ) {
             giveUp()
@@ -426,4 +410,4 @@ async function lookupSongs(
 }
 
 //! Export
-export { lookupSongs, blankRow, assembleRow, compareDurations }
+export { lookupSongs, blankRow, assembleRow }

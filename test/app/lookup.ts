@@ -223,6 +223,30 @@ suite([
                 ['half a tit', true, false]
             )
             services.musicbrainzBusy = false
+        }
+    ],
+    [
+        'a song that is gone the second time keeps what is being typed too',
+        async (app) => {
+            services.nothingFound = true
+            await app.page(() => {
+                const input = document.querySelector<HTMLInputElement>('#retryInputQ')!
+                input.value = input.defaultValue
+                document.querySelector<HTMLElement>('[data-action="retry"]')!.click()
+                document.querySelector<HTMLInputElement>('#retryInputQ')!.focus()
+            })
+            await app.fill('#retryInputQ', 'another go')
+            await app.until('the answer', async () =>
+                (await app.text('#detailQ')).includes('Not found on Deezer')
+            )
+            assert.deepEqual(
+                await app.page(() => {
+                    const input = document.querySelector<HTMLInputElement>('#retryInputQ')!
+                    return [input.value, document.activeElement === input]
+                }),
+                ['another go', true]
+            )
+            services.nothingFound = false
             await app.click('#closeDetailQ')
         }
     ],

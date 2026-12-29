@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { SongRow } from './types.js'
+import { compareDurations } from './duration.js'
 
 //! Looking A Song Up Again
 // A second lookup starts from nothing and may end early or find a service down
@@ -27,5 +28,8 @@ export function keepKnown(before: SongRow | null, after: SongRow, pending: boole
     const known = Object.entries(before).filter(
         ([field, value]) => !isBlank(value) && isBlank(after[field as keyof SongRow])
     )
-    return { ...after, ...Object.fromEntries(known), error: null }
+    const row: SongRow = { ...after, ...Object.fromEntries(known), error: null }
+
+    // Worked out from two fields that may now come from different runs.
+    return { ...row, ...compareDurations(row.durationMs, row.mbDurationMs) }
 }

@@ -128,8 +128,13 @@ const STAND_IN =
 const STAND_IN_FACTOR = 0.5
 
 function isStandIn(query: string, hit: DeezerTrack | null): boolean {
-    const text = [hit?.title, hit?.artist?.name, hit?.album?.title].join(' ')
-    return STAND_IN.test(text) && !STAND_IN.test(query)
+    if (STAND_IN.test(query)) return false
+    if (STAND_IN.test(`${hit?.title} ${hit?.artist?.name}`)) return true
+
+    // Real bands have albums called Tribute, so the album only counts against an
+    // artist nobody asked for.
+    const artistAsked = overlap(tokenise(hit?.artist?.name), tokenise(query)) === 1
+    return STAND_IN.test(hit?.album?.title ?? '') && !artistAsked
 }
 
 function scoreHit(query: string, hit: DeezerTrack | null): number {

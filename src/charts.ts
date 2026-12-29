@@ -90,7 +90,8 @@ export function binValues(
     }))
     for (const value of values) {
         if (typeof value !== 'number' || !Number.isFinite(value)) continue
-        const index = Math.floor((value - from) / step)
+        // 0.3 / 0.1 is a hair under 3, which would put 30 with the twenties.
+        const index = Math.floor((value - from) / step + 1e-9)
         bins[Math.min(count - 1, Math.max(0, index))].count += 1
     }
     return bins

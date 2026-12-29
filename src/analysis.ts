@@ -94,14 +94,14 @@ const DOUBLE_TIME_TOLERANCE = 6
 
 const camelotOf = (row: SongRow) => row.camelotKey || toCamelotKey(row.musicalKey)
 
-function transitions(rows: SongRow[]) {
+function transitions(rows: (SongRow | null)[]) {
     const harmonic = { same: 0, relative: 0, adjacent: 0, clash: 0 }
     const gaps: number[] = []
     let doubleTimeMatches = 0
 
     for (let index = 0; index + 1 < rows.length; index += 1) {
         const [current, next] = [rows[index], rows[index + 1]]
-        if (!current.found || !next.found) continue
+        if (!current?.found || !next?.found) continue
 
         const relation = relateKeys(camelotOf(current), camelotOf(next))
         if (relation) harmonic[relation] += 1
@@ -153,9 +153,11 @@ function moodWord(energy: unknown, valence: unknown): string | null {
 
 //! Summary
 // Every aggregate is derived from the rows already on screen, so this can be
-// recomputed cheaply each time a new song streams in.
-function summarise(rows: SongRow[] | null | undefined) {
-    const all = Array.isArray(rows) ? rows : []
+// recomputed cheaply each time a new song streams in. A song with no row yet is
+// null rather than left out, because it still separates its neighbours.
+function summarise(rows: (SongRow | null)[] | null | undefined) {
+    const places = Array.isArray(rows) ? rows : []
+    const all = places.filter((row) => row !== null)
     const found = all.filter((row) => row.found)
 
     //* Decades
@@ -352,7 +354,7 @@ function summarise(rows: SongRow[] | null | undefined) {
             )
         },
         mismatched,
-        ...transitions(all)
+        ...transitions(places)
     }
 }
 

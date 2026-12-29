@@ -176,3 +176,9 @@ test('finds the rows a source gave up on', () => {
 
     assert.deepEqual(filterRows(rows, { status: 'incomplete' }), [rows[0]])
 })
+
+test('a search that failed counts as incomplete, the way the status line counts it', () => {
+    const failed = { ...blankRow('One'), error: 'Deezer did not answer in time.' }
+
+    assert.deepEqual(filterRows([failed, blankRow('Two')], { status: 'incomplete' }), [failed])
+})

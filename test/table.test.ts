@@ -174,3 +174,16 @@ test('passes on nothing that is not a picture', async (t) => {
 
     assert.equal((await loadCover(`cover://art/${'a'.repeat(32)}/120`)).status, 404)
 })
+
+test('a figure on the edge of two bars belongs to the higher one', () => {
+    const bins = binValues(
+        [0.3, 0.6, 0.7, 1],
+        { from: 0, to: 1, step: 0.1 },
+        (from) => `${Math.round(from * 10)}`
+    )
+
+    assert.deepEqual(
+        bins.filter(({ count }) => count > 0).map(({ label }) => label),
+        ['3', '6', '7', '9']
+    )
+})

@@ -25,7 +25,7 @@ function matchesStatus(row: SongRow | null, status: string): boolean {
     if (!row || typeof row !== 'object') return false
     if (status === 'found') return row.found === true
     if (status === 'missed') return !row.found
-    if (status === 'incomplete') return row.incomplete === true
+    if (status === 'incomplete') return row.incomplete === true || Boolean(row.error)
     if (status === 'check') {
         return (
             row.found === true &&

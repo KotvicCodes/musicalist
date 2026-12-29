@@ -218,3 +218,18 @@ test('still finds a karaoke version for somebody who asked for one', () => {
     assert.equal(picked?.hit.artist?.name, 'Sing King Karaoke')
     assert.equal(picked?.confidence, 'high')
 })
+
+test('an album called Tribute does not count against the artist asked for', () => {
+    const picked = pickBestHit('Crazy Train Ozzy Osbourne', [
+        { id: 1, title: 'Crazy Train', artist: { name: 'Another Band' } },
+        {
+            id: 2,
+            title: 'Crazy Train',
+            artist: { name: 'Ozzy Osbourne' },
+            album: { title: 'Tribute' }
+        }
+    ])
+
+    assert.equal(picked?.hit.id, 2)
+    assert.equal(picked?.confidence, 'high')
+})

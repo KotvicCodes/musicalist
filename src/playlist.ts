@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2025-2026 Kotvič
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { textToArray } from './text.js'
+import { textToArray, withoutRepeats } from './text.js'
 
 //! Why
 // People already have their songs in a file: a playlist, a spreadsheet, an export
@@ -106,7 +106,8 @@ const ARTIST_HEADERS = ['artist', 'artist name', 'artist name(s)', 'artists', 'a
 const plainCell = (cell: string | undefined) => (cell ?? '').replace(/^'(?=[=+\-@\t\r])/, '').trim()
 
 function parseSpreadsheet(text: string): (string | null)[] {
-    const firstLine = text.slice(0, text.indexOf('\n') + 1 || undefined)
+    // A separator inside quotes is part of a name.
+    const [firstLine] = text.replace(/"[^"]*"/g, '').split('\n', 1)
     const delimiter = ['\t', ';', ','].find((candidate) => firstLine.includes(candidate)) ?? ','
     const [header = [], ...body] = parseTable(text, delimiter)
 
@@ -145,6 +146,8 @@ export function parsePlaylist(fileName: string, contents: string): string[] | nu
     else return textToArray(text)
 
     // A line break inside a quoted cell would otherwise become two songs.
+    // Nothing else is tidied: these are names from a list that was already one,
+    // so a title that starts with "1." really does.
     const flat = songs.map((song) => (song ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean)
-    return textToArray(flat.join('\n'), 'newline')
+    return withoutRepeats(flat)
 }

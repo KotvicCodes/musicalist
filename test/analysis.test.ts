@@ -370,3 +370,10 @@ test('never treats two songs as neighbours across a gap', () => {
         assert.equal(summary.tempoFlow.meanDeltaBpm, null)
     }
 })
+
+test('a song with no row yet still separates its neighbours', () => {
+    const summary = summarise([songRow({ bpm: 120 }), null, songRow({ bpm: 120 })])
+
+    assert.equal(summary.total, 2)
+    assert.equal(summary.tempoFlow.pairsAnalysed, 0)
+})

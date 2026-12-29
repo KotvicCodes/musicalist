@@ -89,3 +89,15 @@ test('reads a text file the way the text area would', () => {
 test('refuses a file that is not text', () => {
     assert.equal(parsePlaylist('song.m3u', 'ID3\0\0'), null)
 })
+
+test('a separator inside a quoted heading does not decide the format', () => {
+    const csv = 'Title,Artist,"Album;Name"\nHeroes,Bowie,X\n'
+
+    assert.deepEqual(parsePlaylist('songs.csv', csv), ['Bowie - Heroes'])
+})
+
+test('keeps titles that look like list numbering', () => {
+    const m3u = '#EXTM3U\n#EXTINF:1,1. Outside\na.mp3\n#EXTINF:1,Outside\nb.mp3\n'
+
+    assert.deepEqual(parsePlaylist('set.m3u', m3u), ['1. Outside', 'Outside'])
+})

@@ -1,10 +1,20 @@
 # Musicalist
 
-Musicalist takes a list of songs and gives you back structured metadata for every one of them: artists, album, release date, genres, length, and more. It then summarises the whole list, so you can see what a collection actually looks like rather than reading it song by song.
+Musicalist takes a list of songs and tells you what is in it: BPM, key, energy, danceability, mood, artwork, genre, release date and more for every song, and the shape of the whole list at a glance. Paste titles or drop in a playlist, and sort, filter and export what comes back.
 
-![Musicalist showing the summary of a six-song list above the first song card](docs/screenshot.png)
+![Musicalist showing a list of songs with artwork, BPM, key, energy and danceability, next to the details of one song](docs/screenshot.png)
 
-Data comes from four places. [Deezer's public API](https://developers.deezer.com/api) identifies each track and supplies the catalogue facts, including tempo, loudness and the record label. [MusicBrainz](https://musicbrainz.org) supplies genres, the original release date, the release typing and the production credits. [AcousticBrainz](https://acousticbrainz.org) adds the musical key, danceability and mood where its archive reaches. [ListenBrainz](https://listenbrainz.org) adds how much each song has actually been listened to. All four are open, so there is nothing to sign up for and nothing to configure: install Musicalist, paste your songs, and go. The app is built with [Electron](https://www.electronjs.org).
+There is nothing to sign up for and nothing to configure. Data comes from five public services:
+
+- [Deezer](https://developers.deezer.com/api) identifies each song and supplies the catalogue facts and artwork.
+- [ReccoBeats](https://reccobeats.com) supplies energy, danceability, positivity, key and tempo.
+- [MusicBrainz](https://musicbrainz.org) supplies genres, the original release date and the production credits.
+- [ListenBrainz](https://listenbrainz.org) adds how much each song has been listened to.
+- [AcousticBrainz](https://acousticbrainz.org) adds mood and a second opinion on key, where its archive reaches.
+
+Your list goes to those services as searches and recording codes, and nowhere else. Musicalist has no server, no telemetry and no accounts, and it writes to disk only when you export.
+
+The app is built with [Electron](https://www.electronjs.org).
 
 This project follows [Semantic Versioning](https://semver.org). See the [latest release](https://github.com/KotvicCodes/musicalist/releases/latest) for the current version.
 
@@ -38,19 +48,34 @@ The builds are not code signed, because signing needs paid Apple and Windows cer
 
 - **Windows** shows a SmartScreen prompt. Choose More info, then Run anyway.
 
-That is the only hurdle. There is no setup step after it: both APIs Musicalist uses are open, so there are no accounts to create, no keys to paste, and no keychain prompt.
+That is the only hurdle. There is no setup step after it: every service Musicalist uses is open, so there are no accounts to create, no keys to paste, and no keychain prompt.
 
 ## Using it
 
-Type or paste your songs into the text area, one per line. Click **Proceed**.
+Write or paste your songs, one per line, and click **Look up songs** or press Ctrl+Enter (Cmd+Enter on a Mac). Adding the artist makes the match more reliable.
 
-**Split on** decides how the list is broken up. **Auto** uses line breaks whenever the text has any and falls back to commas for a single line, which is right almost always. Pick **Comma**, **New line** or **Semicolon** yourself when it is not: a comma-separated list that wraps across several lines needs **Comma**, and a list of titles that themselves contain commas, like _Hey, Soul Sister_, needs **New line**.
+**Open file**, or dropping a file on the window, reads the songs out of a playlist (`.m3u`, `.m3u8`, `.pls`), a spreadsheet export (`.csv`, `.tsv`) or a plain text file. The file is read on your machine and only the song names are used.
 
-Results stream in one at a time as they are found. A song Deezer cannot find still gets a row, so the output always lines up with what you asked for. **Stop** ends a run early and keeps everything collected so far, which stays on screen and stays exportable.
+**Split on** decides how the text is broken up. **Auto** uses line breaks whenever the text has any and falls back to commas for a single line, which is right almost always. Pick **Comma**, **New line** or **Semicolon** yourself when it is not: a comma-separated list that wraps across several lines needs **Comma**, and a list of titles that themselves contain commas, like _Hey, Soul Sister_, needs **New line**.
+
+Every song is on screen from the start and fills in as the answers arrive. Tempo, key, energy and danceability come first, within seconds. Genres and credits follow at the pace MusicBrainz allows. **Stop** ends a run early and keeps everything collected so far. If a service did not answer, **Try again** asks only about the songs that are missing something.
+
+### The list
+
+- Click a heading to sort by it, click again to reverse, and once more to return to your own order.
+- Filter by title, artist, genre or key, by a BPM range, or down to the songs that need a second look.
+- Click a song for everything known about it, or move through the list with the arrow keys. Escape closes the panel.
+- A song that was not found, or was matched wrongly, can be searched for again from its panel without touching the rest.
+
+### Mixing
+
+Keys are shown as [Camelot codes](https://en.wikipedia.org/wiki/Harmonic_mixing) and coloured by their place on the wheel, so songs that go together look alike. The wheel at the top shows which keys the list uses. Click one to see only its songs.
+
+A song's panel lists what it **mixes well with**: songs in the same, relative or neighbouring key whose tempo is within 6%, counting half and double time.
 
 ### Summary
 
-Once results start arriving, a summary strip appears above them covering the whole list: how many songs were found, the decade spread and the busiest one, average and median length, average and median BPM, the most common genres and musical key, the release type mix, distinct artist count, collaborations, the top record label, master loudness, median listens, the explicit ratio, reissue drift, how many songs are not the original recording, and how many are worth checking by hand.
+The charts above the list show how tempo, energy, danceability and release decade are spread. **All figures** opens the rest: average and median length, top genres, release types, artists, labels, listens, how smoothly your order flows from one song to the next, and how many songs are worth checking by hand.
 
 Reissue drift is worth explaining. Deezer serves whichever release of a song it happens to carry, which for older music is often a remaster. A 1991 track can report a 2011 release date. MusicBrainz knows the original date, so Musicalist shows both and tells you how far off Deezer is across the list.
 
@@ -60,54 +85,58 @@ Reissue drift is worth explaining. Deezer serves whichever release of a song it 
 
 ## What you get per song
 
-| Field                                                                   | Source                    |
-| ----------------------------------------------------------------------- | ------------------------- |
-| Title, artists and their roles, album, album type, total tracks         | Deezer                    |
-| Release date                                                            | Deezer                    |
-| Duration, explicit flag and rating, track and disc number               | Deezer                    |
-| BPM                                                                     | Deezer, or AcousticBrainz |
-| Loudness in decibels (ReplayGain)                                       | Deezer                    |
-| Record label, barcode                                                   | Deezer                    |
-| Popularity rank, preview URL                                            | Deezer                    |
-| ISRC, Deezer URL, cover art                                             | Deezer                    |
-| Album genres                                                            | Deezer                    |
-| Genres, with community vote weights                                     | MusicBrainz               |
-| Tags                                                                    | MusicBrainz               |
-| Original release date                                                   | MusicBrainz               |
-| Release type and secondary types (Live, Compilation, Soundtrack, Remix) | MusicBrainz               |
-| Version note (live, remix, radio edit)                                  | MusicBrainz               |
-| Production credits (producer, engineer, players)                        | MusicBrainz               |
-| Canonical recording length, every known ISRC                            | MusicBrainz               |
-| Wikidata, Discogs and Cover Art Archive links                           | MusicBrainz               |
-| Recording ID                                                            | MusicBrainz               |
-| Musical key and scale, key strength                                     | AcousticBrainz            |
-| Average loudness, dynamic complexity, beat count                        | AcousticBrainz            |
-| Danceability                                                            | AcousticBrainz            |
-| Mood: happy, sad, aggressive, relaxed, party, acoustic, electronic      | AcousticBrainz            |
-| Timbre (bright or dark), tonality, MIREX mood cluster                   | AcousticBrainz            |
-| Instrumental                                                            | AcousticBrainz            |
-| Listen count and listener count                                         | ListenBrainz              |
-| Match confidence against your query                                     | Musicalist                |
+| Field                                                                          | Source                                 |
+| ------------------------------------------------------------------------------ | -------------------------------------- |
+| Title, artists and their roles, album, album type, total tracks                | Deezer                                 |
+| Release date                                                                   | Deezer                                 |
+| Duration, explicit flag and rating, track and disc number                      | Deezer                                 |
+| Artwork                                                                        | Deezer                                 |
+| BPM                                                                            | Deezer, ReccoBeats or AcousticBrainz   |
+| Musical key and Camelot code                                                   | ReccoBeats or AcousticBrainz           |
+| Energy                                                                         | ReccoBeats                             |
+| Danceability                                                                   | ReccoBeats or AcousticBrainz           |
+| Positivity, acoustic, instrumental, live feel, spoken word                     | ReccoBeats                             |
+| Loudness                                                                       | ReccoBeats, and ReplayGain from Deezer |
+| Record label, barcode                                                          | Deezer                                 |
+| Popularity rank, preview URL                                                   | Deezer                                 |
+| ISRC, Deezer URL                                                               | Deezer                                 |
+| Album genres                                                                   | Deezer                                 |
+| Genres, with community vote weights                                            | MusicBrainz                            |
+| Tags                                                                           | MusicBrainz                            |
+| Original release date                                                          | MusicBrainz                            |
+| Release type and secondary types (Live, Compilation, Soundtrack, Remix)        | MusicBrainz                            |
+| Version note (live, remix, radio edit)                                         | MusicBrainz                            |
+| Production credits (producer, engineer, players)                               | MusicBrainz                            |
+| Canonical recording length, every known ISRC                                   | MusicBrainz                            |
+| Wikidata, Discogs, AllMusic and Cover Art Archive links                        | MusicBrainz                            |
+| Recording ID                                                                   | MusicBrainz                            |
+| Key strength, average loudness, dynamic complexity, beat count                 | AcousticBrainz                         |
+| Mood classifiers: happy, sad, aggressive, relaxed, party, acoustic, electronic | AcousticBrainz                         |
+| Timbre (bright or dark), tonality, MIREX mood cluster, instrumental            | AcousticBrainz                         |
+| Listen count and listener count                                                | ListenBrainz                           |
+| Match confidence against your query                                            | Musicalist                             |
+
+Where a field has more than one possible source, the first one listed that has a value wins, and the export records which it was.
 
 ## Limitations
 
-**BPM is not universal.** Deezer publishes a tempo for most tracks but not all. Where it has none, AcousticBrainz's own estimate fills the gap if the archive holds the recording, and the export records which of the two answered. Where neither has one, the field is left blank rather than filled with a zero, and the summary says how many songs it had to skip so an average is never mistaken for the whole list.
+**Audio features are estimates.** Energy, danceability and the rest are a model's opinion of a recording, shown from 0 to 100. They are good for comparing and sorting songs and are not a measurement. Tempo can come out at half or double the speed you would tap, which is why the mixing suggestions count both.
 
-**Mood stops at 2022.** Danceability and mood come from AcousticBrainz, which stopped accepting new submissions in 2022. The archive it gathered is still served and still free, but nothing has been added since, so a song released after the cutoff almost never has an analysis. Older catalogue is covered well. Where there is nothing, the fields are left blank rather than filled with a zero, which is a real score here, and the summary says how many songs it could analyse.
+**Where the audio features come from.** ReccoBeats is free and needs no key. Its terms say that data looked up by recording code originates from Spotify, and that whoever uses it is responsible for respecting the terms of third parties. Check them before you publish or build on the exported figures.
 
-**Mood is a guess, not a measurement.** Each figure is a classifier's probability, not a fact about the song, and the models were trained on small sets. Treat them as a rough sort rather than a verdict. The musical key, loudness and beat count are different: those are measured rather than classified.
+**No source has everything.** A field nobody has a value for is shown as a question mark and exported blank, never as a zero, and averages say how many songs they cover.
+
+**The mood classifiers stop at 2022.** The mood word in the list comes from energy and positivity and covers nearly every song. The separate classifiers in the export come from AcousticBrainz, which stopped accepting submissions in 2022, so newer songs almost never have them. The archive is also often slow or unreachable. Musicalist stops asking it for the rest of a run when it does not answer.
 
 Musicalist deliberately ignores the archive's genre and gender classifiers, which are unreliable enough to file "Smells Like Teen Spirit" as trance; genres come from MusicBrainz instead. Its ballroom rhythm classifier is ignored for the same reason. It was trained on ballroom dance styles alone and has no way to answer "none of these", so it files ordinary rock songs as a Quickstep or a Viennese Waltz.
 
-**No energy.** Spotify [deprecated](https://developer.spotify.com/documentation/web-api/reference/get-audio-features) its audio-features endpoints in November 2024 and restricted them to apps registered before then, the commercial services charge for access, and AcousticBrainz never published an energy classifier. Musicalist could only invent the number, so it does not report one. The nearest honest substitutes are in the output already: ReplayGain from Deezer and average loudness from AcousticBrainz are both measured, and danceability is at least a stated probability rather than a guess dressed as a fact.
-
 **Deezer genres are coarse.** They are attached to the album rather than the track, and tend toward broad buckets like Rock or Pop. That is why MusicBrainz carries the genre load here; the Deezer genres are shown as a bonus.
 
-**Speed is set by MusicBrainz.** MusicBrainz allows one request per second per application and blocks addresses that exceed it, so Musicalist spaces its calls deliberately. Deezer is far more generous, at 50 requests every 5 seconds, so it is never the bottleneck. AcousticBrainz adds a request per song, and a second one for the songs it actually holds, but both land inside a gap MusicBrainz was already making the run wait out, so they cost almost nothing. ListenBrainz takes the whole list in a single request. Expect roughly two to three seconds per song, meaning a hundred-song list takes a few minutes. **Stop** ends a run early and keeps what it has.
+**Genres and credits take longer than the rest.** MusicBrainz allows one request per second, so Musicalist spaces its calls deliberately. The recording codes are resolved 25 at a time and each song then needs one lookup, which makes about two minutes for a hundred songs. When MusicBrainz is overloaded it turns most requests away, from everybody, and it takes longer still. Nothing else waits for it: in testing, tempo, key, energy and danceability for a list of 98 songs were all on screen in about eleven seconds. Songs already looked up are remembered until you close the app.
 
 **Matching is best-effort.** Songs are matched to MusicBrainz by ISRC where Deezer provides one, which is exact. Where it does not, Musicalist falls back to a text search and picks the most original-looking recording, which is usually right but not guaranteed.
 
-Deezer's own search is scored rather than taken on trust: Musicalist asks for several candidates, ranks them against your query, and refuses the lot when nothing is a credible answer, because a confident wrong song is worse than a row saying nothing was found. A match that scrapes through is marked on the card and carries a confidence in the export. Two further signals point at the same problem from other directions: MusicBrainz's version note says outright when a recording is a live take or a remix, and a wide gap between Deezer's duration and MusicBrainz's usually means the two are not describing the same recording at all. Adding the artist name to your query still makes everything more reliable.
+Deezer's own search is scored rather than taken on trust: Musicalist asks for several candidates, ranks them against your query, and refuses the lot when nothing is a credible answer, because a confident wrong song is worse than a row saying nothing was found. A match that scrapes through is marked in the list and carries a confidence in the export. Two further signals point at the same problem from other directions: MusicBrainz's version note says outright when a recording is a live take or a remix, and a wide gap between Deezer's duration and MusicBrainz's usually means the two are not describing the same recording at all. Adding the artist name to your query still makes everything more reliable.
 
 ## Development
 
@@ -142,6 +171,16 @@ Tests run on Node's built-in test runner through `tsx`. `npm test` first type-ch
 and builds the application so the renderer and preload tests can exercise the
 generated scripts. Network calls are stubbed, so the suite needs no connection.
 
+Run the app itself through its paces, in a headless Electron with stand-in services
+and a throwaway profile:
+
+```bash
+npm run test:app
+```
+
+Screenshots of each layout land in `out/test-app/screenshots`. Name one or more files
+from `test/app` to run only those: `npm run test:app -- library`.
+
 Build a package for the platform you are on:
 
 ```bash
@@ -160,4 +199,4 @@ The full licence text is in [LICENSE.txt](LICENSE.txt), or at <https://www.gnu.o
 
 ## Credits
 
-Metadata comes from the [Deezer API](https://developers.deezer.com/api) and from [MusicBrainz](https://musicbrainz.org), [AcousticBrainz](https://acousticbrainz.org) and [ListenBrainz](https://listenbrainz.org), the MetaBrainz projects, licensed under [CC0 and CC BY-NC-SA](https://musicbrainz.org/doc/About/Data_License). Cover art comes from the [Cover Art Archive](https://coverartarchive.org). Deezer data is used under the [Deezer API terms of use](https://developers.deezer.com/termsofuse). Musicalist is not affiliated with or endorsed by any of them.
+Metadata comes from the [Deezer API](https://developers.deezer.com/api), from [ReccoBeats](https://reccobeats.com), and from [MusicBrainz](https://musicbrainz.org), [AcousticBrainz](https://acousticbrainz.org) and [ListenBrainz](https://listenbrainz.org), the MetaBrainz projects, licensed under [CC0 and CC BY-NC-SA](https://musicbrainz.org/doc/About/Data_License). Cover art comes from the [Cover Art Archive](https://coverartarchive.org). Deezer data is used under the [Deezer API terms of use](https://developers.deezer.com/termsofuse). Musicalist is not affiliated with or endorsed by any of them.

@@ -9,6 +9,7 @@ import { summarise } from './analysis.js'
 import { mixesWith, relateKeys, tempoGap } from './camelot.js'
 import { binValues, decadeBins, histogram, keyWheel } from './charts.js'
 import { filterRows } from './filter.js'
+import { keepKnown } from './merge.js'
 import { MAX_IMPORT_BYTES, parsePlaylist } from './playlist.js'
 import { songDetail, summaryCells } from './song-card.js'
 import { nextSort, rowCells, sortRows } from './table.js'
@@ -57,10 +58,11 @@ const show = (target: Element, visible: boolean) => target.classList.toggle('hid
 // Leaves the page alone when nothing changed, which keeps a text selection and
 // spares the browser a repaint.
 const written = new WeakMap<Element, string>()
-function setHtml(target: Element, html: string): void {
-    if (written.get(target) === html) return
+function setHtml(target: Element, html: string): boolean {
+    if (written.get(target) === html) return false
     written.set(target, html)
     target.innerHTML = html
+    return true
 }
 
 //! Elements
@@ -108,7 +110,31 @@ interface Entry {
     query: string
     row: SongRow | null
     pending: boolean
+    // Stands in on screen until there is a row, and never leaves this file.
+    blank: SongRow
 }
+
+// Only what the list, its filters and its sorting read.
+const newEntry = (query: string): Entry => ({
+    query,
+    row: null,
+    pending: true,
+    blank: {
+        query,
+        title: query,
+        found: true,
+        incomplete: true,
+        bpm: null,
+        energy: null,
+        danceability: null,
+        valence: null,
+        camelotKey: null,
+        durationMs: null,
+        originalReleaseDate: null,
+        releaseDate: [],
+        matchConfidence: null
+    } as unknown as SongRow
+})
 
 let entries: Entry[] = []
 let busy = false
@@ -118,6 +144,8 @@ let view: number[] = []
 let sort: Sort | null = null
 let selected: number | null = null
 let mixTarget: number | null = null
+
+const shownRow = ({ row, blank }: Entry) => row ?? blank
 
 const rowsSoFar = () => entries.flatMap(({ row }) => (row ? [row] : []))
 
@@ -145,11 +173,12 @@ function updateView(): void {
     renderMixFilter()
     const filtered = isFiltered()
     if (filtered || sort) {
-        const places = new Map(entries.flatMap(({ row }, index) => (row ? [[row, index]] : [])))
-        view = sortRows(filterRows(rowsSoFar(), currentFilters()), sort).map((row) => places.get(row)!)
-        // Songs still being searched for have nothing to sort by yet, but
-        // dropping them from an unfiltered list would look like losing them.
-        if (!filtered) entries.forEach(({ row }, index) => row || view.push(index))
+        const filters = currentFilters()
+        // A song nothing is known about yet has not been found, so it stays out
+        // of that view and is part of every other one that fits it.
+        const listed = filters.status === 'found' ? rowsSoFar() : entries.map(shownRow)
+        const places = new Map(entries.map((entry, index) => [shownRow(entry), index]))
+        view = sortRows(filterRows(listed, filters), sort).map((row) => places.get(row)!)
     } else {
         view = entries.map((_, index) => index)
     }
@@ -184,11 +213,7 @@ function rowElement(index: number): HTMLTableRowElement {
         row.dataset.index = String(index)
         rowElements.set(index, row)
     }
-    const { row: song, pending, query } = entries[index]
-    setHtml(
-        row,
-        song ? rowCells(song, pending) : rowCells({ found: true, query, title: query } as SongRow, true)
-    )
+    setHtml(row, rowCells(shownRow(entries[index]), entries[index].pending))
     row.setAttribute('aria-selected', String(index === selected))
     return row
 }
@@ -254,7 +279,7 @@ const percentBins = (values: (number | null)[]) =>
 
 function renderSummary(): void {
     const rows = rowsSoFar().filter((row) => row.found)
-    const summary = summarise(rowsSoFar())
+    const summary = summarise(entries.map(({ row }) => row))
 
     setHtml(wheelQ, keyWheel(rows))
 
@@ -343,22 +368,51 @@ function mixesFor(index: number): { index: number; row: SongRow }[] {
         .sort((a, b) => a.distance - b.distance)
 }
 
+const retryInput = () => detailBodyQ.querySelector<HTMLInputElement>('#retryInputQ')
+
+// Replacing a text box in the middle of a composed character loses it.
+let composing = false
+detailBodyQ.addEventListener('compositionstart', () => (composing = true))
+detailBodyQ.addEventListener('compositionend', () => {
+    composing = false
+    scheduleView()
+})
+
+// The song the panel was last drawn for, to tell a refresh from a new song.
+let drawn = ''
+
 function renderDetail(): void {
     const entry = selected === null ? undefined : entries[selected]
     show(detailQ, !!entry)
-    if (!entry || selected === null) return
-
-    // Somebody typing a new search must not have it replaced underneath them.
-    if (document.activeElement?.id === 'retryInputQ') return
+    if (!entry || selected === null || composing) return
 
     const { row, pending, query } = entry
-    setHtml(
+    const drawing = `${selected} ${query}`
+    const input = drawing === drawn ? retryInput() : null
+    const focused = !!input && document.activeElement === input
+    const opened = !!input?.closest('details')?.open
+    drawn = drawing
+
+    const changed = setHtml(
         detailBodyQ,
-        row
-            ? songDetail(row, { pending, busy, mixes: mixesFor(selected) })
-            : `<h2 class="detail__title"></h2><p class="detail__pending">Searching.</p>`
+        songDetail(row ?? { query, found: false }, {
+            pending,
+            busy,
+            searched: !!row,
+            mixes: mixesFor(selected)
+        })
     )
-    if (!row) detailBodyQ.querySelector('h2')!.textContent = query
+
+    // Details keep arriving while somebody types a new search, so what they have
+    // typed is carried over.
+    const next = changed && input ? retryInput() : null
+    if (!input || !next) return
+    if (opened) next.closest('details')!.open = true
+    next.value = input.value
+    if (focused) {
+        next.focus({ preventScroll: true })
+        next.setSelectionRange(input.selectionStart, input.selectionEnd)
+    }
 }
 
 function select(index: number | null): void {
@@ -366,7 +420,6 @@ function select(index: number | null): void {
     selected = index
     if (index === null) tableQ.removeAttribute('aria-activedescendant')
     else tableQ.setAttribute('aria-activedescendant', `song-${index}`)
-    if (document.activeElement?.id === 'retryInputQ') (document.activeElement as HTMLElement).blur()
     renderDetail()
     renderRows()
 }
@@ -477,11 +530,16 @@ clearFilterQ.addEventListener('click', () => {
 // onto itself, and looking one song up again maps onto the row it replaces.
 let targets: number[] = []
 
+// What was known about each of those songs before the run, for the same search.
+let before: (SongRow | null)[] = []
+
+function applyRow(place: number, row: SongRow, pending: boolean): void {
+    const entry = entries[targets[place]]
+    if (entry) Object.assign(entry, { row: keepKnown(before[place], row, pending), pending })
+}
+
 function applyUpdates(updates: RowUpdate[]): void {
-    for (const { index, row, pending } of updates) {
-        const entry = entries[targets[index]]
-        if (entry) Object.assign(entry, { row, pending })
-    }
+    for (const { index, row, pending } of updates) applyRow(index, row, pending)
     renderProgress()
     scheduleView()
     scheduleSummary()
@@ -513,9 +571,6 @@ function setBusy(next: boolean): void {
     scrapeButtonQ.disabled = next
     stopButtonQ.disabled = false
     show(stopButtonQ, next)
-    // The panel is left alone while somebody types in it, so its button is told
-    // separately.
-    detailBodyQ.querySelector('[data-action="retry"]')?.toggleAttribute('disabled', next)
     show(retryButtonQ, !next && incompleteEntries().length > 0)
     renderProgress()
 }
@@ -538,6 +593,7 @@ function describeOutcome(stopped: boolean): string {
 async function run(indexes: number[], fresh: boolean): Promise<void> {
     if (busy || indexes.length === 0) return
     targets = indexes
+    before = indexes.map((index) => entries[index].row)
     for (const index of indexes) entries[index].pending = true
     setBusy(true)
     scheduleView()
@@ -549,7 +605,7 @@ async function run(indexes: number[], fresh: boolean): Promise<void> {
         )
         if (result.ok) {
             result.rows.forEach((row, place) => {
-                if (row) entries[targets[place]].row = row
+                if (row) applyRow(place, row, false)
             })
         }
         setBusy(false)
@@ -569,20 +625,29 @@ async function run(indexes: number[], fresh: boolean): Promise<void> {
 }
 
 function retrySelected(): void {
-    const input = document.getElementById('retryInputQ') as HTMLInputElement | null
+    const input = retryInput()
     const query = input?.value.trim()
     if (busy || selected === null || !query) return
     input!.blur()
 
     // The answer to the old search says nothing about the new one.
-    if (query !== entries[selected].query) entries[selected].row = null
-    entries[selected].query = query
+    if (query !== entries[selected].query) entries[selected] = newEntry(query)
     run([selected], true)
 }
 
 //* A whole new list
+// Songs read from a file are already one title each, so they are used as they are
+// for as long as nobody edits the text.
+let imported: { text: string; songs: string[] } | null = null
+
+function songsAsked(): string[] {
+    const { value } = inputTextareaQ
+    if (imported?.text === value && separatorQ.value === 'newline') return imported.songs
+    return textToArray(value, separatorQ.value)
+}
+
 function startList(): void {
-    const songs = textToArray(inputTextareaQ.value, separatorQ.value)
+    const songs = songsAsked()
     if (songs.length === 0) {
         composerStatusQ.textContent = 'Enter at least one song.'
         inputTextareaQ.focus()
@@ -590,7 +655,8 @@ function startList(): void {
     }
     if (busy) return
 
-    entries = songs.map((query) => ({ query, row: null, pending: true }))
+    openings += 1
+    entries = songs.map(newEntry)
     rowElements.clear()
     composerStatusQ.textContent = ''
     exportStatusQ.textContent = ''
@@ -627,7 +693,14 @@ stopButtonQ.addEventListener('click', () => {
 })
 
 //! Opening A File
+// Counts up whenever the text stops belonging to the file being read, so that a
+// slow file cannot overwrite a newer one or something typed in the meantime.
+let openings = 0
+inputTextareaQ.addEventListener('input', () => (openings += 1))
+
 async function openFile(file: File): Promise<void> {
+    openings += 1
+    const opening = openings
     showResults(false)
     if (file.size > MAX_IMPORT_BYTES) {
         composerStatusQ.textContent = 'That file is over 5 MB, which is too large for a song list.'
@@ -638,12 +711,14 @@ async function openFile(file: File): Promise<void> {
         (text) => parsePlaylist(file.name, text),
         () => null
     )
+    if (opening !== openings) return
     if (!songs || songs.length === 0) {
         composerStatusQ.textContent =
             'No songs found in that file. Playlists, spreadsheets and text files work.'
         return
     }
-    inputTextareaQ.value = songs.join('\n')
+    imported = { text: songs.join('\n'), songs }
+    inputTextareaQ.value = imported.text
     separatorQ.value = 'newline'
     composerStatusQ.textContent = `${plural(songs.length, 'song')} ready to look up.`
     scrapeButtonQ.focus()
@@ -687,7 +762,11 @@ async function exportAs(format: ExportFormat): Promise<void> {
     if (rows.length === 0) return
     exportStatusQ.textContent = 'Saving…'
     try {
-        const result = await window.electronAPI.exportResults(rows, summarise(rows), format)
+        const result = await window.electronAPI.exportResults(
+            rows,
+            summarise(entries.map(({ row }) => row)),
+            format
+        )
 
         if (result.saved) {
             exportStatusQ.textContent = `Saved ${result.fileName}.`

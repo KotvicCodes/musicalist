@@ -37,6 +37,23 @@ suite([
         }
     ],
     [
+        'a slow file does not replace a newer one, and titles stay as they are',
+        async (app) => {
+            await app.page(() => {
+                const read = File.prototype.text
+                File.prototype.text = async function () {
+                    if (this.name === 'slow.txt') await new Promise((done) => setTimeout(done, 300))
+                    return read.call(this)
+                }
+            })
+            await drop(app, 'slow.txt', 'First song')
+            await drop(app, 'new.m3u', '#EXTINF:1,1. Outside\n/a.mp3')
+            await sleep(450)
+            const text = () => app.page(() => document.querySelector('textarea')!.value)
+            assert.equal(await text(), '1. Outside')
+        }
+    ],
+    [
         'a dropped playlist fills the list',
         async (app) => {
             const playlist = SONGS.map(({ artist, title }) => `#EXTINF:1,${artist} - ${title}\n/x.mp3`)

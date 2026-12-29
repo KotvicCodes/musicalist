@@ -47,6 +47,7 @@ suite([
             await app.page(() => document.getElementById('inputTextareaQ')!.focus())
             await app.press('Enter', ['control'])
             await app.until('the list', async () => (await app.titles()).length === 3, 1000)
+            assert.ok(!(await app.text('#rowsQ')).includes('NaN'))
             assert.deepEqual(await app.titles(), [
                 'Amber Static',
                 'Borrowed Light',
@@ -76,18 +77,27 @@ suite([
                     return !!image?.src.startsWith('cover:') && image.naturalWidth > 0
                 })
             )
-            const refused = await app.page(async () => {
+            // An image can fail for many reasons. Only the policy's own report
+            // shows that the policy is what stopped it.
+            const refusedBy = await app.page(async () => {
                 const image = new Image()
-                const loaded = new Promise((resolve) => {
-                    image.onload = () => resolve(false)
-                    image.onerror = () => resolve(true)
+                const outcome = new Promise<string>((resolve) => {
+                    document.addEventListener(
+                        'securitypolicyviolation',
+                        (event) => resolve(event.effectiveDirective),
+                        { once: true }
+                    )
+                    image.onload = () => resolve('loaded')
+                    setTimeout(() => resolve('nothing'), 3000)
                 })
                 image.src = 'https://cdn-images.dzcdn.net/images/cover/x/120x120.jpg'
-                return loaded
+                return outcome
             })
-            assert.equal(refused, true)
-            // The refusal is the point of the check, so its complaint is expected.
-            app.errors.length = 0
+            assert.equal(refusedBy, 'img-src')
+            // That one complaint is expected. Any other still fails the suite.
+            const complaint = app.errors.findIndex((message) => message.includes('img-src'))
+            assert.notEqual(complaint, -1)
+            app.errors.splice(complaint, 1)
         }
     ],
     [
@@ -184,6 +194,39 @@ suite([
         }
     ],
     [
+        'looking a song up again never loses what was known, or what is being typed',
+        async (app) => {
+            await app.click('.table__row')
+            assert.ok((await app.text('#detailQ')).includes('dream pop'))
+            services.musicbrainzBusy = true
+            await app.page(() => (document.querySelector<HTMLDetailsElement>('.wrong')!.open = true))
+            await app.click('[data-action="retry"]')
+            await app.page(() => {
+                document.querySelector<HTMLDetailsElement>('.wrong')!.open = true
+                document.getElementById('retryInputQ')!.focus()
+            })
+            await app.fill('#retryInputQ', 'half a tit')
+            await sleep(1500)
+            await app.click('#stopButtonQ')
+            await finished(app)
+            await sleep(100)
+
+            const detail = await app.text('#detailQ')
+            assert.ok(detail.includes('dream pop'), detail)
+            assert.ok(!detail.includes('Still collecting'), detail)
+            assert.deepEqual(
+                await app.page(() => {
+                    const input = document.querySelector<HTMLInputElement>('#retryInputQ')!
+                    const button = document.querySelector<HTMLButtonElement>('[data-action="retry"]')!
+                    return [input.value, document.activeElement === input, button.disabled]
+                }),
+                ['half a tit', true, false]
+            )
+            services.musicbrainzBusy = false
+            await app.click('#closeDetailQ')
+        }
+    ],
+    [
         'no connection ends the run with a sentence, not a wall of errors',
         async (app) => {
             services.offline = true
@@ -198,6 +241,24 @@ suite([
                 'Could not reach Deezer. Check your internet connection.'
             )
             assert.notEqual(await app.text('#retryButtonQ'), '')
+        }
+    ],
+    [
+        'songs the run never reached are listed as incomplete, not as missing',
+        async (app) => {
+            await app.page(() => {
+                const status = document.querySelector<HTMLSelectElement>('#filterStatusQ')!
+                status.value = 'incomplete'
+                status.dispatchEvent(new Event('input'))
+            })
+            assert.deepEqual(await app.titles(), ['One', 'Two', 'Three'])
+            assert.equal(
+                await app.page(() => document.querySelectorAll('.table__row .gap--pending').length),
+                0
+            )
+            await app.click('.table__row')
+            assert.ok((await app.text('#detailQ')).includes('before it got to this song'))
+            await app.click('#closeDetailQ')
         }
     ],
     [

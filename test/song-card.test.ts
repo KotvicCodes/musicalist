@@ -227,3 +227,13 @@ test('an empty list yields the song count and nothing else', () => {
     assert.equal(empty.length, 1)
     assert.ok(empty[0].includes('Songs'))
 })
+
+test('a song the run never reached is not called missing', () => {
+    const waiting = { query: 'One', found: false }
+
+    assert.ok(songDetail(waiting, { searched: false, pending: true }).includes('Searching.'))
+    const stopped = songDetail(waiting, { searched: false })
+    assert.ok(stopped.includes('before it got to this song'))
+    assert.ok(stopped.includes('retryInputQ'))
+    assert.ok(!stopped.includes('Not found'))
+})

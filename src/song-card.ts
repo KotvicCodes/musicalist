@@ -239,6 +239,8 @@ const SOURCE_NAMES = {
 
 export interface DetailContext {
     pending?: boolean
+    // False for a song the run never got to, which is not the same as missing.
+    searched?: boolean
     // Other songs in the list this one mixes with, best placed first.
     mixes?: { index: number; row: SongRow }[]
     // A new search cannot start while another one is running.
@@ -257,8 +259,13 @@ function searchAgain(song: Partial<SongRow>, busy: boolean): string {
 
 function songDetail(
     song: Pick<SongRow, 'query' | 'found'> & Partial<SongRow>,
-    { pending = false, mixes = [], busy = false }: DetailContext = {}
+    { pending = false, searched = true, mixes = [], busy = false }: DetailContext = {}
 ): string {
+    if (!searched) {
+        return `<h2 class="detail__title">${escapeHtml(song.query)}</h2>
+            <p class="detail__pending">${pending ? 'Searching.' : 'The run ended before it got to this song.'}</p>
+            ${pending ? '' : searchAgain(song, busy)}`
+    }
     if (!song.found) {
         return `<h2 class="detail__title">${escapeHtml(song.query)}</h2>
             <p class="detail__note">${
@@ -279,7 +286,9 @@ function songDetail(
             `MusicBrainz has this recording at ${formatDuration(song.mbDurationMs)}, so this may be a different version.`
         )
     }
-    if (song.incomplete && !pending) {
+    if (song.error && !pending) {
+        notes.push(`Looking it up again failed: ${escapeHtml(song.error)}`)
+    } else if (song.incomplete && !pending) {
         notes.push(
             'A source did not answer, so some details are missing. Look it up again to fill them in.'
         )

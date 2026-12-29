@@ -131,7 +131,7 @@ export function rowCells(row: SongRow, pending: boolean): string {
                 <span class="song__artist">${text(row.author)}</span>
             </span>
         </td>
-        <td class="cell cell--number">${text(row.bpm === null ? null : Math.round(row.bpm))}</td>
+        <td class="cell cell--number">${text(typeof row.bpm === 'number' ? Math.round(row.bpm) : null)}</td>
         <td class="cell">${keyChip(row.camelotKey) || gap}</td>
         <td class="cell">${level(row.energy, 'Energy')}</td>
         <td class="cell">${level(row.danceability, 'Danceability')}</td>

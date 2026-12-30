@@ -6,14 +6,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import * as path from 'node:path'
 import { runInNewContext } from 'node:vm'
-import type { ElectronAPI, SongRow } from '../src/types.js'
+import type { ElectronAPI, RowUpdate } from '../src/types.js'
 import { summarise } from '../src/analysis.js'
 import { songRow } from './helpers.js'
 
 function loadPreload() {
     let api: ElectronAPI | undefined
     const calls: { channel: string; args: unknown[] }[] = []
-    const listeners = new Map<string, (event: unknown, song: SongRow) => void>()
+    const listeners = new Map<string, (event: unknown, updates: RowUpdate[]) => void>()
 
     runInNewContext(readFileSync(path.join(__dirname, '../dist/preload.js'), 'utf8'), {
         // Sandboxed preloads can require Electron, but cannot load local modules
@@ -33,10 +33,13 @@ function loadPreload() {
                         if (channel === 'run-lookup') return { ok: true, rows: [], stopped: false }
                         if (channel === 'export-results') return { saved: false }
                     },
-                    on(channel: string, listener: (event: unknown, song: SongRow) => void) {
+                    on(channel: string, listener: (event: unknown, updates: RowUpdate[]) => void) {
                         listeners.set(channel, listener)
                     },
-                    removeListener(channel: string, listener: (event: unknown, song: SongRow) => void) {
+                    removeListener(
+                        channel: string,
+                        listener: (event: unknown, updates: RowUpdate[]) => void
+                    ) {
                         assert.equal(listeners.get(channel), listener)
                         listeners.delete(channel)
                     }
@@ -62,12 +65,14 @@ test('the compiled preload exposes only the application bridge and forwards requ
         'runLookup'
     ])
     assert.equal((await api.runLookup(['A song'])).ok, true)
+    await api.runLookup(['A song'], true)
     await api.cancelLookup()
     assert.equal((await api.exportResults(rows, summary, 'csv')).saved, false)
     await api.openExternal('https://example.com')
 
     assert.deepEqual(calls, [
-        { channel: 'run-lookup', args: [{ songs: ['A song'] }] },
+        { channel: 'run-lookup', args: [{ songs: ['A song'], fresh: false }] },
+        { channel: 'run-lookup', args: [{ songs: ['A song'], fresh: true }] },
         { channel: 'cancel-lookup', args: [] },
         { channel: 'export-results', args: [{ rows, summary, format: 'csv' }] },
         { channel: 'open-external', args: ['https://example.com'] }
@@ -76,14 +81,14 @@ test('the compiled preload exposes only the application bridge and forwards requ
 
 test('the compiled preload strips the IPC event and unsubscribes the same listener', () => {
     const { api, listeners } = loadPreload()
-    const received: SongRow[] = []
-    const unsubscribe = api.onProgress((song) => received.push(song))
+    const received: RowUpdate[][] = []
+    const unsubscribe = api.onProgress((updates) => received.push(updates))
     const listener = listeners.get('lookup-progress')
     assert.ok(listener)
-    const row = songRow()
-    listener({ sender: 'private IPC event' }, row)
+    const updates = [{ index: 0, row: songRow(), pending: true }]
+    listener({ sender: 'private IPC event' }, updates)
 
-    assert.deepEqual(received, [row])
+    assert.deepEqual(received, [updates])
     unsubscribe()
     assert.equal(listeners.size, 0)
 })

@@ -66,7 +66,11 @@ function textToArray(text: unknown, separator: string = AUTO): string[] {
         .map((entry) => trimEntry(entry, mode))
         .filter((entry) => entry.length > 0)
 
-    // remove duplicates case-insensitively, keeping the first spelling
+    return withoutRepeats(entries)
+}
+
+// Case does not make a song different, and the first spelling is kept.
+function withoutRepeats(entries: string[]): string[] {
     const seen = new Set()
     return entries.filter((entry) => {
         const key = entry.toLowerCase()
@@ -76,4 +80,4 @@ function textToArray(text: unknown, separator: string = AUTO): string[] {
     })
 }
 
-export { escapeHtml, textToArray, SEPARATORS, AUTO }
+export { escapeHtml, textToArray, withoutRepeats, SEPARATORS, AUTO }

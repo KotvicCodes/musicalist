@@ -4,24 +4,38 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { lookupSongs, blankRow, compareDurations } from '../src/api/lookup.js'
-import type { SongRow } from '../src/types.js'
+import './fast-clock.js'
+import { lookupSongs as runSongs, assembleRow, blankRow } from '../src/api/lookup.js'
+import type { RowUpdate, SongRow } from '../src/types.js'
 import type { DeezerTrack } from '../src/api/types.js'
+import { compareDurations } from '../src/duration.js'
 import { FALLBACK } from '../src/failure.js'
+import { mapTrack } from '../src/api/deezer.js'
+import { emptyAnalysis, emptyFeatures } from '../src/api/acousticbrainz.js'
+import { emptyAudioFeatures } from '../src/api/reccobeats.js'
 import { response, stubFetch, deezerHit, deezerTrack, deezerAlbum } from './helpers.js'
 
 //! Helpers
+const ID = 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19'
+
+// Most tests run to the end, where every song has a row.
+async function lookupSongs(...args: Parameters<typeof runSongs>): Promise<SongRow[]> {
+    return (await runSongs(...args)).filter((row) => row !== null)
+}
+
 // One stub covering both services, so a run can be driven end to end. Songs are
 // keyed by the query they are found under.
 function stubEverything({
     tracks = {},
     mbDown = false,
     audio = null,
+    features = null,
     listens = 0
 }: {
     tracks?: Record<string, DeezerTrack>
     mbDown?: boolean
     audio?: { danceable: number } | null
+    features?: Record<string, unknown> | null
     listens?: number
 } = {}) {
     return stubFetch((url) => {
@@ -36,23 +50,28 @@ function stubEverything({
             ])
         }
 
+        if (url.includes('api.reccobeats.com')) {
+            return response({ content: features ? [{ isrc: 'GBUM71029604', ...features }] : [] })
+        }
+
         if (url.includes('acousticbrainz.org')) {
             if (!audio) return response({ message: 'Not found' }, { status: 404 })
             if (url.includes('/low-level')) {
                 return response({
-                    tonal: { key_key: 'B', key_scale: 'flat', key_strength: 0.7 },
-                    rhythm: { bpm: 143.2 }
+                    [ID]: {
+                        '0': {
+                            tonal: { key_key: 'A', key_scale: 'minor', key_strength: 0.7 },
+                            rhythm: { bpm: 143.2 }
+                        }
+                    }
                 })
             }
-            return response({
-                highlevel: {
-                    danceability: {
-                        all: { danceable: audio.danceable, not_danceable: 1 - audio.danceable },
-                        probability: audio.danceable,
-                        value: 'danceable'
-                    }
-                }
-            })
+            const danceability = {
+                all: { danceable: audio.danceable, not_danceable: 1 - audio.danceable },
+                probability: audio.danceable,
+                value: 'danceable'
+            }
+            return response({ [ID]: { '0': { highlevel: { danceability } } } })
         }
 
         if (url.includes('api.deezer.com')) {
@@ -74,8 +93,8 @@ function stubEverything({
 
         if (mbDown) throw new Error('ECONNRESET')
 
-        if (url.includes('/isrc/'))
-            return response({ recordings: [{ id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19' }] })
+        if (url.includes('query='))
+            return response({ recordings: [{ id: ID, isrcs: ['GBUM71029604'] }] })
 
         return response({
             id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19',
@@ -128,22 +147,49 @@ test('merges Deezer and MusicBrainz into one row', async (t) => {
     assert.equal(row.releaseType, 'Album')
 })
 
-test('streams each row through onProgress as it lands', async (t) => {
+test('shows a row at once and fills it in as the sources answer', async (t) => {
     const fetch = stubEverything({
-        tracks: {
-            'Bohemian Rhapsody': deezerTrack(),
-            'Billie Jean': deezerTrack({ id: 43, title: 'Billie Jean' })
-        }
+        tracks: { 'Bohemian Rhapsody': deezerTrack() },
+        features: { energy: 0.4 }
     })
     t.after(fetch.restore)
 
-    const seen: string[] = []
-    const rows = await lookupSongs(['Bohemian Rhapsody', 'Billie Jean'], {
-        onProgress: (row) => seen.push(row.query)
+    const seen: RowUpdate[] = []
+    await lookupSongs(['Bohemian Rhapsody', 'Nonsense'], {
+        onProgress: (updates) => seen.push(...structuredClone(updates))
     })
 
-    assert.deepEqual(seen, ['Bohemian Rhapsody', 'Billie Jean'])
-    assert.equal(rows.length, 2)
+    const song = seen.filter((update) => update.index === 0)
+    assert.equal(song[0].row.title, 'Bohemian Rhapsody')
+    assert.equal(song[0].pending, true)
+    assert.deepEqual(song[0].row.wikiGenres, [])
+    // the audio features do not wait for MusicBrainz
+    assert.ok(song.some(({ row }) => row.energy === 0.4 && row.wikiGenres.length === 0))
+    assert.equal(song.at(-1)!.pending, false)
+    assert.deepEqual(song.at(-1)!.row.wikiGenres, ['rock'])
+
+    const missed = seen.filter((update) => update.index === 1).at(-1)!
+    assert.equal(missed.row.found, false)
+    assert.equal(missed.pending, false)
+})
+
+test('keeps the order asked for, whatever order the answers come in', async (t) => {
+    const everything = stubEverything({
+        tracks: { Slow: deezerTrack({ id: 1 }), Quick: deezerTrack({ id: 2 }) }
+    })
+    t.after(everything.restore)
+    const answer = globalThis.fetch
+    globalThis.fetch = async (url, options) => {
+        if (String(url).includes('q=Slow')) await new Promise((resolve) => setTimeout(resolve, 300))
+        return answer(url, options)
+    }
+
+    const rows = await lookupSongs(['Slow', 'Quick'])
+
+    assert.deepEqual(
+        rows.map((row) => row.query),
+        ['Slow', 'Quick']
+    )
 })
 
 //! Misses
@@ -169,6 +215,8 @@ test('a MusicBrainz outage still yields a Deezer row', async (t) => {
     assert.equal(row.bpm, 143.9)
     assert.deepEqual(row.wikiGenres, [])
     assert.equal(row.originalReleaseDate, null)
+    // blanks from an outage are worth asking about again, so the row says so
+    assert.equal(row.incomplete, true)
 })
 
 test('one broken song does not abort the rest of the list', async (t) => {
@@ -201,9 +249,9 @@ test('a dead connection stops the run instead of failing every song', async (t) 
     })
     t.after(fetch.restore)
 
-    const seen: SongRow[] = []
+    const seen: RowUpdate[] = []
     await assert.rejects(
-        () => lookupSongs(['One', 'Two', 'Three'], { onProgress: (row) => seen.push(row) }),
+        () => lookupSongs(['One', 'Two', 'Three'], { onProgress: (updates) => seen.push(...updates) }),
         { kind: 'network' }
     )
 
@@ -211,20 +259,36 @@ test('a dead connection stops the run instead of failing every song', async (t) 
 })
 
 //! Audio Features
-test('merges AcousticBrainz mood into the row', async (t) => {
+test('fills danceability from the archive when nothing better has it', async (t) => {
     const fetch = stubEverything({ tracks: { Bohemian: deezerTrack() }, audio: { danceable: 0.82 } })
     t.after(fetch.restore)
 
     const [row] = await lookupSongs(['Bohemian'])
 
     assert.equal(row.danceability, 0.82)
-    assert.ok(
-        fetch.calls.some((call) =>
-            call.url.includes(
-                'acousticbrainz.org/api/v1/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19/high-level'
-            )
-        )
-    )
+    assert.equal(row.danceabilitySource, 'acousticbrainz')
+    assert.ok(fetch.calls.some((call) => call.url.includes(`high-level?recording_ids=${ID}`)))
+})
+
+test('asks ReccoBeats about the other pressings when it has never seen this one', async (t) => {
+    const everything = stubEverything({ tracks: { Bohemian: deezerTrack() } })
+    t.after(everything.restore)
+    const answer = globalThis.fetch
+    globalThis.fetch = async (input, options) => {
+        const url = String(input)
+        if (url.includes(`/recording/${ID}`)) {
+            return response({ id: ID, isrcs: ['GBUM71029604', 'GBAYE7500101'] })
+        }
+        if (url.includes('reccobeats') && url.includes('GBAYE7500101')) {
+            return response({ content: [{ isrc: 'GBAYE7500101', energy: 0.4, tempo: 71 }] })
+        }
+        return answer(input, options)
+    }
+
+    const [row] = await lookupSongs(['Bohemian'])
+
+    assert.equal(row.energy, 0.4)
+    assert.equal(row.incomplete, false)
 })
 
 test('a song the archive has never seen keeps every other field', async (t) => {
@@ -268,20 +332,52 @@ test('a blank row carries the audio fields too, so every row is the same shape',
 //! Stopping
 // The signal is checked between songs and passed down into the requests, so a
 // stop lands without waiting out whatever was in flight.
-test('stops between songs and keeps what it already had', async (t) => {
-    const fetch = stubEverything({
-        tracks: { One: { id: 1 }, Two: { id: 2 }, Three: { id: 3 } }
+test('stops at once, keeping what had arrived and owning up to the rest', async (t) => {
+    const everything = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) } })
+    t.after(everything.restore)
+    const answer = globalThis.fetch
+    globalThis.fetch = async (url, options) =>
+        String(url).includes('q=Two')
+            ? new Promise((_resolve, reject) =>
+                  options?.signal?.addEventListener('abort', () => reject(options.signal!.reason))
+              )
+            : answer(url, options)
+
+    const controller = new AbortController()
+    const last = new Map<number, RowUpdate>()
+    const started = Date.now()
+    const rows = await runSongs(['One', 'Two'], {
+        signal: controller.signal,
+        onProgress: (updates) => {
+            for (const update of updates) last.set(update.index, update)
+            controller.abort()
+        }
     })
+
+    assert.ok(Date.now() - started < 1000)
+    assert.equal(rows[0]?.found, true)
+    assert.equal(rows[0]?.incomplete, true)
+    assert.equal(rows[1], null)
+    assert.equal(last.get(0)?.pending, false)
+})
+
+test('says nothing more once it has returned', async (t) => {
+    const fetch = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) } })
     t.after(fetch.restore)
 
     const controller = new AbortController()
-    const rows = await lookupSongs(['One', 'Two', 'Three'], {
+    let updates = 0
+    await runSongs(['One'], {
         signal: controller.signal,
-        onProgress: () => controller.abort()
+        onProgress: () => {
+            updates += 1
+            controller.abort()
+        }
     })
+    const atReturn = updates
+    await new Promise((resolve) => setTimeout(resolve, 300))
 
-    assert.equal(rows.length, 1)
-    assert.equal(rows[0].found, true)
+    assert.equal(updates, atReturn)
 })
 
 test('emits nothing at all for a run stopped before it started', async (t) => {
@@ -291,10 +387,10 @@ test('emits nothing at all for a run stopped before it started', async (t) => {
     const controller = new AbortController()
     controller.abort()
 
-    const seen: SongRow[] = []
+    const seen: RowUpdate[] = []
     const rows = await lookupSongs(['One'], {
         signal: controller.signal,
-        onProgress: (row) => seen.push(row)
+        onProgress: (updates) => seen.push(...updates)
     })
 
     assert.deepEqual(rows, [])
@@ -315,38 +411,6 @@ test('a stopped request does not leave a row blaming the song', async (t) => {
     const rows = await lookupSongs(['One'], { signal: controller.signal })
 
     assert.deepEqual(rows, [])
-})
-
-test('a stop that lands during enrichment drops the half-filled song', async (t) => {
-    const controller = new AbortController()
-    const everything = stubEverything({
-        tracks: { 'Bohemian Rhapsody': deezerTrack(), Heroes: deezerTrack({ id: 2 }) }
-    })
-    t.after(everything.restore)
-
-    // Deezer answers, then the run is stopped while MusicBrainz is in flight.
-    // The enrichment helpers swallow the abort and return nothing, so without a
-    // check the song would land with its MusicBrainz and archive fields empty.
-    const answer = globalThis.fetch
-    let reachedMusicBrainz = false
-    globalThis.fetch = async (url, options) => {
-        if (String(url).includes('musicbrainz.org')) {
-            reachedMusicBrainz = true
-            controller.abort()
-            throw new DOMException('This operation was aborted', 'AbortError')
-        }
-        return answer(url, options)
-    }
-
-    const seen: SongRow[] = []
-    const rows = await lookupSongs(['Bohemian Rhapsody', 'Heroes'], {
-        signal: controller.signal,
-        onProgress: (row) => seen.push(row)
-    })
-
-    assert.ok(reachedMusicBrainz)
-    assert.deepEqual(rows, [])
-    assert.deepEqual(seen, [])
 })
 
 test('runs to the end when no signal is given at all', async (t) => {
@@ -390,16 +454,15 @@ test('says nothing at all when either side has no duration', () => {
 })
 
 //! Musical Key
-test('asks the archive for the measured analysis once it knows there is one', async (t) => {
+test('takes the key from the archive when nothing better has it', async (t) => {
     const fetch = stubEverything({ tracks: { Bohemian: deezerTrack() }, audio: { danceable: 0.82 } })
     t.after(fetch.restore)
 
     const [row] = await lookupSongs(['Bohemian'])
 
-    assert.equal(row.musicalKey, 'B flat')
-    assert.ok(
-        fetch.calls.some((call) => call.url.includes('/f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19/low-level'))
-    )
+    assert.equal(row.musicalKey, 'A minor')
+    assert.equal(row.camelotKey, '8A')
+    assert.equal(row.keySource, 'acousticbrainz')
 })
 
 test('does not pay for a low-level call the archive cannot answer', async (t) => {
@@ -414,7 +477,7 @@ test('does not pay for a low-level call the archive cannot answer', async (t) =>
     assert.ok(!fetch.calls.some((call) => call.url.includes('/low-level')))
 })
 
-test('falls back to the archive tempo only where Deezer has none', async (t) => {
+test('fills a tempo Deezer does not have from the next best source', async (t) => {
     const fetch = stubEverything({
         tracks: { Bohemian: deezerTrack({ bpm: 0 }) },
         audio: { danceable: 0.82 }
@@ -427,18 +490,38 @@ test('falls back to the archive tempo only where Deezer has none', async (t) => 
     assert.equal(row.bpmSource, 'acousticbrainz')
 })
 
-test('prefers Deezer tempo where both have one, and says so', async (t) => {
-    const fetch = stubEverything({ tracks: { Bohemian: deezerTrack() }, audio: { danceable: 0.82 } })
-    t.after(fetch.restore)
+// Which source wins must not depend on which one happened to answer first.
+test('picks each figure from the source trusted most for it', () => {
+    const track = { ...mapTrack(deezerTrack()), matchScore: 1, matchConfidence: 'high' as const }
+    const features = {
+        ...emptyAudioFeatures(),
+        danceability: 0.4,
+        featuresBpm: 71.1,
+        featuresKey: 'C minor'
+    }
+    const archive = {
+        ...emptyFeatures(),
+        ...emptyAnalysis(),
+        archiveDanceability: 0.9,
+        archiveBpm: 140,
+        archiveKey: 'A minor'
+    }
 
-    const [row] = await lookupSongs(['Bohemian'])
-
+    const row = assembleRow('Bohemian', { track, features, archive })
     assert.equal(row.bpm, 143.9)
     assert.equal(row.bpmSource, 'deezer')
+    assert.equal(row.danceability, 0.4)
+    assert.equal(row.danceabilitySource, 'reccobeats')
+    assert.equal(row.archiveDanceability, 0.9)
+    assert.equal(row.camelotKey, '5A')
+
+    const untimed = assembleRow('Bohemian', { track: { ...track, bpm: null }, features, archive })
+    assert.equal(untimed.bpm, 71.1)
+    assert.equal(untimed.bpmSource, 'reccobeats')
 })
 
 //! Popularity
-test('fetches popularity once for the whole run and merges it in', async (t) => {
+test('fetches popularity once for songs that arrive together and merges it in', async (t) => {
     const fetch = stubEverything({
         tracks: { Bohemian: deezerTrack(), Another: deezerTrack({ id: 43, title: 'Another' }) },
         listens: 91_204
@@ -464,8 +547,8 @@ test('a popularity outage costs the counts, not the run', async (t) => {
             if (url.includes('/track/')) return response(deezerTrack())
             return response(deezerAlbum())
         }
-        if (url.includes('/isrc/'))
-            return response({ recordings: [{ id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19' }] })
+        if (url.includes('query='))
+            return response({ recordings: [{ id: ID, isrcs: ['GBUM71029604'] }] })
         return response({
             id: 'f6d2c1a4-7b3e-4c58-9a01-2d5e8b7c4a19',
             genres: [],
@@ -479,6 +562,90 @@ test('a popularity outage costs the counts, not the run', async (t) => {
 
     assert.equal(row.found, true)
     assert.equal(row.listenCount, null)
+    // Asking again could fill it in, so the row says so.
+    assert.equal(row.incomplete, true)
+})
+
+//! Sources That Do Not Answer
+// Puts something in front of the stub for the addresses that contain `part`.
+function intercept(part: string, handler: (pass: () => Promise<Response>) => Promise<Response>) {
+    const pass = globalThis.fetch
+    globalThis.fetch = (url, options) =>
+        String(url).includes(part) ? handler(() => pass(url, options)) : pass(url, options)
+}
+
+test('an archive that is down only matters to a song that needed it', async (t) => {
+    const down = async () => {
+        throw new Error('ECONNRESET')
+    }
+    const covered = stubEverything({
+        tracks: { One: deezerTrack({ id: 1 }) },
+        features: { danceability: 0.5, key: 9, mode: 0, tempo: 120 }
+    })
+    intercept('acousticbrainz.org', down)
+    const [complete] = await lookupSongs(['One'])
+    covered.restore()
+    assert.equal(complete.musicalKey, 'A minor')
+    assert.equal(complete.incomplete, false)
+
+    const uncovered = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) } })
+    t.after(uncovered.restore)
+    intercept('acousticbrainz.org', down)
+    const [lacking] = await lookupSongs(['One'])
+    assert.equal(lacking.incomplete, true)
+})
+
+test('a tempo only the archive might have counts as needing it', async (t) => {
+    const fetch = stubEverything({
+        tracks: { One: deezerTrack({ id: 1, bpm: 0 }) },
+        features: { danceability: 0.5, key: 9, mode: 0 }
+    })
+    t.after(fetch.restore)
+    intercept('acousticbrainz.org', async () => {
+        throw new Error('ECONNRESET')
+    })
+
+    const [row] = await lookupSongs(['One'])
+
+    assert.equal(row.bpm, null)
+    assert.equal(row.danceability, 0.5)
+    assert.equal(row.incomplete, true)
+})
+
+test('waits for a slow archive even when the recording lookup failed', async (t) => {
+    const fetch = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) }, audio: { danceable: 0.9 } })
+    t.after(fetch.restore)
+    intercept(`/recording/${ID}`, async () => response({}, { status: 500 }))
+    intercept('acousticbrainz.org', async (pass) => {
+        await new Promise((resolve) => setTimeout(resolve, 2000))
+        return pass()
+    })
+
+    let updates = 0
+    const [row] = await lookupSongs(['One'], { onProgress: () => void (updates += 1) })
+    const heard = updates
+    await new Promise((resolve) => setTimeout(resolve, 6000))
+
+    assert.equal(row.danceability, 0.9)
+    assert.equal(row.incomplete, true)
+    assert.equal(updates, heard)
+})
+
+test('uses the recording code from the track detail when the search left it out', async (t) => {
+    const fetch = stubEverything({
+        tracks: { One: deezerTrack({ id: 1 }) },
+        features: { energy: 0.7 }
+    })
+    t.after(fetch.restore)
+    intercept('api.deezer.com/search', async () =>
+        response({ data: [deezerHit({ id: 1, title: 'One', isrc: undefined })] })
+    )
+
+    const [row] = await lookupSongs(['One'])
+
+    assert.equal(row.isrc, 'GBUM71029604')
+    assert.equal(row.energy, 0.7)
+    assert.ok(fetch.calls.some(({ url }) => /query=isrc/.test(url)))
 })
 
 //! Row-level Failure Messages
@@ -556,4 +723,36 @@ test('one song failing does not stop the ones after it', async (t) => {
     assert.equal(rows.length, 2)
     assert.equal(rows[0].error, FALLBACK)
     assert.equal(rows[1].error, null)
+})
+
+//! Session Memory
+test('does not ask again for a song already finished this session', async (t) => {
+    const fetch = stubEverything({
+        tracks: { One: deezerTrack({ id: 1 }), Two: deezerTrack({ id: 2 }) }
+    })
+    t.after(fetch.restore)
+    const memory = new Map<string, SongRow>()
+
+    await lookupSongs(['One'], { memory })
+    const before = fetch.calls.length
+    const rows = await lookupSongs(['ONE', 'Two'], { memory })
+
+    assert.equal(rows.length, 2)
+    assert.equal(rows[0].query, 'ONE')
+    assert.equal(rows[0].found, true)
+    assert.ok(!fetch.calls.slice(before).some((call) => /q=one/i.test(call.url)))
+
+    const remembered = fetch.calls.length
+    await lookupSongs(['One'], { memory, fresh: true })
+    assert.ok(fetch.calls.length > remembered)
+})
+
+test('does not remember a song that came back with holes in it', async (t) => {
+    const fetch = stubEverything({ tracks: { One: deezerTrack({ id: 1 }) }, mbDown: true })
+    t.after(fetch.restore)
+    const memory = new Map<string, SongRow>()
+
+    await lookupSongs(['One', 'Nonsense'], { memory })
+
+    assert.equal(memory.size, 0)
 })

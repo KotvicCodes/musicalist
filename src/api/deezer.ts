@@ -6,6 +6,7 @@ import type { Artist, FailureKind, MatchedTrack, Track } from '../types.js'
 
 //! Import
 import { pickBestHit } from '../match.js'
+import { createLimiter, sleep } from './limiter.js'
 
 //! Constants
 const API_BASE = 'https://api.deezer.com'
@@ -19,6 +20,11 @@ const SEARCH_LIMIT = 5
 // A 110 ms gap works out to about 45 in any 5 second window, which keeps a long
 // list comfortably under the ceiling instead of riding it.
 const MIN_GAP_MS = 110
+const MAX_IN_FLIGHT = 12
+
+// A search puts a song on screen, its detail fills the row in and the album is a
+// bonus, so a long list shows every song before it completes any of them.
+const PRIORITY = { search: 0, track: 1, album: 2 }
 
 // Quota rejections are transient, so back off and try again before giving up.
 const MAX_ATTEMPTS = 3
@@ -70,22 +76,6 @@ class DeezerError extends Error {
 }
 
 //! Helpers
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-    if (signal && signal.aborted) return Promise.resolve()
-
-    return new Promise<void>((resolve) => {
-        const onAbort = () => {
-            clearTimeout(timer)
-            resolve()
-        }
-        const timer = setTimeout(() => {
-            if (signal) signal.removeEventListener('abort', onAbort)
-            resolve()
-        }, ms)
-        if (signal) signal.addEventListener('abort', onAbort, { once: true })
-    })
-}
-
 // An aborted fetch and an aborted body read both surface as the signal's own
 // reason, so the two call sites ask the same question.
 function isTimeout(err: unknown): boolean {
@@ -98,27 +88,9 @@ function isTimeout(err: unknown): boolean {
 }
 
 //! Throttle
-// A private queue, deliberately not shared with MusicBrainz: the two services
+// A private limiter, deliberately not shared with MusicBrainz: the two services
 // have very different budgets and pacing one to the other would waste both.
-let queue = Promise.resolve()
-let lastRequestAt = 0
-
-function throttled<T>(task: () => Promise<T>): Promise<T> {
-    const run = queue.then(async () => {
-        const wait = lastRequestAt + MIN_GAP_MS - Date.now()
-        if (wait > 0) await sleep(wait)
-        lastRequestAt = Date.now()
-        return task()
-    })
-
-    // Keep the chain alive even when one call rejects, otherwise a single
-    // failure would poison every later lookup.
-    queue = run.then(
-        () => undefined,
-        () => undefined
-    )
-    return run
-}
+const limiter = createLimiter(MIN_GAP_MS, MAX_IN_FLIGHT)
 
 //! Request
 // Returns the parsed body, or null when Deezer knows nothing about the id.
@@ -133,10 +105,17 @@ async function request<T = DeezerTrack>(
         attempt = 1,
         quotaWaitMs = QUOTA_WAIT_MS,
         timeoutMs = REQUEST_TIMEOUT_MS,
+        priority = PRIORITY.search,
         signal
-    }: { attempt?: number; quotaWaitMs?: number; timeoutMs?: number; signal?: AbortSignal } = {}
+    }: {
+        attempt?: number
+        quotaWaitMs?: number
+        timeoutMs?: number
+        priority?: number
+        signal?: AbortSignal
+    } = {}
 ): Promise<T | null> {
-    const body = await throttled(async () => {
+    const send = async () => {
         // Two things may end this call: the run being stopped, and the deadline
         // running out. Combining them means a request already in flight when
         // Stop is pressed drops immediately, rather than the run waiting out
@@ -172,7 +151,8 @@ async function request<T = DeezerTrack>(
             }
             throw new DeezerError('Deezer sent a response this app could not read.')
         }
-    })
+    }
+    const body = await limiter.run(send, { priority, signal })
 
     // Errors arrive as a normal 200 with an `error` object in the body, so the
     // status code alone would happily let a failure through as a match.
@@ -193,11 +173,14 @@ async function request<T = DeezerTrack>(
             throw new DeezerError('The run was stopped.', { kind: 'cancelled' })
         }
 
+        // The quota is shared by every request, so the others wait as well
+        // rather than spending their own attempts on certain rejections.
+        limiter.pause(quotaWaitMs)
         await sleep(quotaWaitMs, signal)
         if (signal && signal.aborted) {
             throw new DeezerError('The run was stopped.', { kind: 'cancelled' })
         }
-        return request<T>(path, { attempt: attempt + 1, quotaWaitMs, timeoutMs, signal })
+        return request<T>(path, { attempt: attempt + 1, quotaWaitMs, timeoutMs, priority, signal })
     }
 
     throw new DeezerError(`Deezer rejected the request (${error.type || 'error'}).`)
@@ -302,35 +285,35 @@ function mapTrack(track: DeezerTrack | null, album?: DeezerAlbum | null): Track 
 
 //! Client
 // One client per run. Albums are cached on the instance because a list often
-// draws several songs from the same record, and that is a call each time.
+// draws several songs from the same record, and that is a call each time. The
+// promise is what is cached, so songs asking at the same moment share one call.
 function createClient() {
-    const albumCache = new Map<number, DeezerAlbum | null>()
+    const albumCache = new Map<number, Promise<DeezerAlbum | null>>()
 
-    async function getAlbum(id: number | null, signal?: AbortSignal): Promise<DeezerAlbum | null> {
-        if (!id) return null
-        if (albumCache.has(id)) return albumCache.get(id)!
+    function getAlbum(id: number | null, signal?: AbortSignal): Promise<DeezerAlbum | null> {
+        if (!id) return Promise.resolve(null)
 
-        // Genres and the album type are enrichment, not the point of the row,
-        // so a failure here must not cost the song.
-        const album = await request<DeezerAlbum>(`/album/${encodeURIComponent(id)}`, { signal }).catch(
-            () => null
-        )
-        albumCache.set(id, album)
+        let album = albumCache.get(id)
+        if (!album) {
+            // Genres and the album type are enrichment, not the point of the
+            // row, so a failure here must not cost the song.
+            album = request<DeezerAlbum>(`/album/${encodeURIComponent(id)}`, {
+                priority: PRIORITY.album,
+                signal
+            }).catch(() => null)
+            albumCache.set(id, album)
+        }
         return album
     }
 
     return {
-        // Returns the mapped track, or null when nothing Deezer offered is a
-        // credible answer to the query.
-        async searchTrack(
-            query: string,
-            { signal }: { signal?: AbortSignal } = {}
-        ): Promise<MatchedTrack | null> {
+        // One request. Returns the best candidate, or null when nothing Deezer
+        // offered is a credible answer to the query.
+        async find(query: string, { signal }: { signal?: AbortSignal } = {}): Promise<Match | null> {
             const params = new URLSearchParams({ q: query, limit: String(SEARCH_LIMIT) })
             const found = await request<{ data?: DeezerTrack[] }>(`/search?${params}`, { signal })
 
             const items = found && Array.isArray(found.data) ? found.data : []
-            if (items.length === 0) return null
 
             // Deezer ranks by its own relevance and never says how close the
             // top hit actually was, so the candidates are scored against what
@@ -339,21 +322,35 @@ function createClient() {
             const best = pickBestHit(query, items)
             if (!best) return null
 
-            // The search payload omits bpm, the release date and the full
-            // credits, so the detail call is what makes the row worth having.
-            // If it comes back empty the search hit still stands on its own.
-            const id = best.hit.id
-            const track =
-                (await request(`/track/${encodeURIComponent(String(id))}`, { signal })) || best.hit
-            const album = await getAlbum((track.album && track.album.id) || null, signal)
-
             return {
-                ...mapTrack(track, album)!,
-                matchScore: best.score,
-                matchConfidence: best.confidence
+                hit: best.hit,
+                track: {
+                    ...mapTrack(best.hit),
+                    matchScore: best.score,
+                    matchConfidence: best.confidence
+                }
             }
+        },
+
+        // The search payload omits bpm, the release date and the full credits,
+        // so this is what makes the row worth having. If the detail comes back
+        // empty the search hit still stands on its own.
+        async complete(match: Match, { signal }: { signal?: AbortSignal } = {}): Promise<MatchedTrack> {
+            const detail =
+                (await request(`/track/${encodeURIComponent(String(match.hit.id))}`, {
+                    priority: PRIORITY.track,
+                    signal
+                })) || match.hit
+            const album = await getAlbum(detail.album?.id || match.hit.album?.id || null, signal)
+
+            return { ...match.track, ...mapTrack(detail, album) }
         }
     }
+}
+
+export interface Match {
+    hit: DeezerTrack
+    track: MatchedTrack
 }
 
 //! Export

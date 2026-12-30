@@ -9,12 +9,12 @@ import { isSafeExternalUrl } from '../src/url.js'
 //! Allowed
 test('allows the web schemes a link can legitimately need', () => {
     assert.equal(isSafeExternalUrl('https://github.com/KotvicCodes/musicalist#readme'), true)
-    assert.equal(isSafeExternalUrl('http://example.com'), true)
+    assert.equal(isSafeExternalUrl('http://www.deezer.com/track/1'), true)
 })
 
 test('does not care how the scheme is capitalised', () => {
-    assert.equal(isSafeExternalUrl('HTTPS://example.com'), true)
-    assert.equal(isSafeExternalUrl('HtTp://example.com'), true)
+    assert.equal(isSafeExternalUrl('HTTPS://MusicBrainz.org'), true)
+    assert.equal(isSafeExternalUrl('HtTp://www.wikidata.org/wiki/Q1'), true)
 })
 
 //! Refused
@@ -51,4 +51,18 @@ test('refuses anything that is not a string', () => {
     assert.equal(isSafeExternalUrl(undefined), false)
     assert.equal(isSafeExternalUrl(42), false)
     assert.equal(isSafeExternalUrl({ toString: () => 'https://example.com' }), false)
+})
+
+//! Hosts
+// MusicBrainz links are community editable, so the address has to be one of the
+// sites the app names, not merely a web address.
+test('refuses a site the app has no reason to open', () => {
+    assert.equal(isSafeExternalUrl('https://example.com'), false)
+    assert.equal(isSafeExternalUrl('https://evil-deezer.com/track/1'), false)
+    assert.equal(isSafeExternalUrl('https://deezer.com.example.net/track/1'), false)
+})
+
+test('refuses an address dressed up with another site as its user name', () => {
+    assert.equal(isSafeExternalUrl('https://deezer.com@example.com/'), false)
+    assert.equal(isSafeExternalUrl('https://user:secret@deezer.com/'), false)
 })

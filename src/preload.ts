@@ -6,15 +6,15 @@
 
 import { contextBridge, ipcRenderer } from 'electron'
 import type { IpcRendererEvent } from 'electron'
-import type { ElectronAPI, SongRow } from './types.js'
+import type { ElectronAPI, RowUpdate } from './types.js'
 
 const api: ElectronAPI = {
-    runLookup: (songs) => ipcRenderer.invoke('run-lookup', { songs }),
+    runLookup: (songs, fresh = false) => ipcRenderer.invoke('run-lookup', { songs, fresh }),
     // stop the run in progress; the rows already collected are kept
     cancelLookup: () => ipcRenderer.invoke('cancel-lookup'),
-    // subscribe to per-song streaming updates; returns an unsubscribe function
+    // subscribe to rows filling in during a run; returns an unsubscribe function
     onProgress: (callback) => {
-        const listener = (_event: IpcRendererEvent, song: SongRow) => callback(song)
+        const listener = (_event: IpcRendererEvent, updates: RowUpdate[]) => callback(updates)
         ipcRenderer.on('lookup-progress', listener)
         return () => ipcRenderer.removeListener('lookup-progress', listener)
     },

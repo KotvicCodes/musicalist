@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2025-2026 Kotvič
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { MoodField, Moods, SongRow } from './types.js'
+import type { FeatureField, MoodField, Moods, SongRow } from './types.js'
+import { relateKeys, tempoGap, toCamelotKey } from './camelot.js'
 
 //! Constants
 const TOP_GENRES = 10
@@ -13,7 +14,7 @@ const TOP_VERSIONS = 5
 // Kept independent of the network client so the renderer bundle contains
 // only local analysis. A test asserts the two lists stay identical.
 const MOOD_FIELDS: MoodField[] = [
-    'danceability',
+    'archiveDanceability',
     'moodHappy',
     'moodSad',
     'moodAggressive',
@@ -76,11 +77,87 @@ function median(values: number[]): number | null {
     return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle]
 }
 
+function mean(values: number[], decimals: number): number | null {
+    if (values.length === 0) return null
+    const scale = 10 ** decimals
+    return Math.round((values.reduce((sum, value) => sum + value, 0) / values.length) * scale) / scale
+}
+
+const numbers = (values: unknown[]): number[] =>
+    values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
+
+//! Transitions
+// How well each song runs into the next one in the order they were listed. Only
+// true neighbours count: when the song between two others has no key, those two
+// are not next to each other and comparing them would invent a transition.
+const DOUBLE_TIME_TOLERANCE = 6
+
+const camelotOf = (row: SongRow) => row.camelotKey || toCamelotKey(row.musicalKey)
+
+function transitions(rows: (SongRow | null)[]) {
+    const harmonic = { same: 0, relative: 0, adjacent: 0, clash: 0 }
+    const gaps: number[] = []
+    let doubleTimeMatches = 0
+
+    for (let index = 0; index + 1 < rows.length; index += 1) {
+        const [current, next] = [rows[index], rows[index + 1]]
+        if (!current?.found || !next?.found) continue
+
+        const relation = relateKeys(camelotOf(current), camelotOf(next))
+        if (relation) harmonic[relation] += 1
+
+        if (current.bpm && next.bpm && current.bpm > 0 && next.bpm > 0) {
+            const gap = tempoGap(current.bpm, next.bpm)
+            gaps.push(gap)
+            if (gap < Math.abs(current.bpm - next.bpm) && gap <= DOUBLE_TIME_TOLERANCE) {
+                doubleTimeMatches += 1
+            }
+        }
+    }
+
+    const totalPairs = Math.max(0, rows.length - 1)
+    const compatible = harmonic.same + harmonic.relative + harmonic.adjacent
+    const middle = median(gaps)
+    return {
+        harmonicFlow: {
+            totalPairs,
+            pairsAnalysed: compatible + harmonic.clash,
+            compatible,
+            sameKey: harmonic.same,
+            relative: harmonic.relative,
+            adjacent: harmonic.adjacent,
+            clash: harmonic.clash
+        },
+        tempoFlow: {
+            totalPairs,
+            pairsAnalysed: gaps.length,
+            meanDeltaBpm: mean(gaps, 1),
+            medianDeltaBpm: middle === null ? null : Math.round(middle * 10) / 10,
+            maxDeltaBpm: gaps.length ? Math.round(Math.max(...gaps) * 10) / 10 : null,
+            doubleTimeMatches
+        }
+    }
+}
+
+//! Mood In A Word
+// Energy and positivity place a song in one of four corners, which is how people
+// describe a mood. Songs near the middle of both are not forced into one.
+const MOOD_MARGIN = 0.08
+
+function moodWord(energy: unknown, valence: unknown): string | null {
+    if (typeof energy !== 'number' || typeof valence !== 'number') return null
+    if (Math.abs(energy - 0.5) < MOOD_MARGIN && Math.abs(valence - 0.5) < MOOD_MARGIN) return 'Even'
+    if (energy >= 0.5) return valence >= 0.5 ? 'Upbeat' : 'Intense'
+    return valence >= 0.5 ? 'Easygoing' : 'Somber'
+}
+
 //! Summary
 // Every aggregate is derived from the rows already on screen, so this can be
-// recomputed cheaply each time a new song streams in.
-function summarise(rows: SongRow[] | null | undefined) {
-    const all = Array.isArray(rows) ? rows : []
+// recomputed cheaply each time a new song streams in. A song with no row yet is
+// null rather than left out, because it still separates its neighbours.
+function summarise(rows: (SongRow | null)[] | null | undefined) {
+    const places = Array.isArray(rows) ? rows : []
+    const all = places.filter((row) => row !== null)
     const found = all.filter((row) => row.found)
 
     //* Decades
@@ -159,7 +236,14 @@ function summarise(rows: SongRow[] | null | undefined) {
 
     // One field standing in for the row as a whole: the archive returns
     // every classifier together or none at all.
-    const analysed = found.filter((row) => typeof row.danceability === 'number')
+    const analysed = found.filter((row) => typeof row.archiveDanceability === 'number')
+
+    //* Audio features
+    // Each mean carries how many songs it covers, for the same reason.
+    const feature = (field: FeatureField) => {
+        const values = numbers(found.map((row) => row[field]))
+        return { mean: mean(values, 3), measured: values.length }
+    }
 
     //* Explicit
     const rated = found.filter((row) => typeof row.explicit === 'boolean')
@@ -184,8 +268,7 @@ function summarise(rows: SongRow[] | null | undefined) {
     ).length
 
     //* Keys
-    // The archive's measured key. Same partial coverage as the moods, so the
-    // count of songs it could answer for travels with it.
+    // Not every song has a key, so the count of the ones that do travels with it.
     const keyCounts = tally(found, (row) => (row.musicalKey ? [row.musicalKey] : []))
 
     //* Labels
@@ -229,6 +312,9 @@ function summarise(rows: SongRow[] | null | undefined) {
         // the tenths carry no meaning to someone scanning a summary.
         medianBpm: tempos.length ? Math.round(median(tempos)!) : null,
         bpmMissing: found.length - tempos.length,
+        energy: feature('energy'),
+        danceability: feature('danceability'),
+        valence: feature('valence'),
         moods,
         audioAnalysed: analysed.length,
         audioMissing: found.length - analysed.length,
@@ -267,17 +353,18 @@ function summarise(rows: SongRow[] | null | undefined) {
                 TOP_VERSIONS
             )
         },
-        mismatched
+        mismatched,
+        ...transitions(places)
     }
 }
 
 //! Formatting
 function formatDuration(ms: unknown): string {
-    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '—'
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '?'
     const totalSeconds = Math.round(ms / 1000)
     const minutes = Math.floor(totalSeconds / 60)
     const seconds = totalSeconds % 60
     return `${minutes}:${String(seconds).padStart(2, '0')}`
 }
 
-export { summarise, formatDuration, effectiveYear, yearOf, MOOD_FIELDS }
+export { summarise, moodWord, formatDuration, effectiveYear, yearOf, MOOD_FIELDS }

@@ -173,3 +173,17 @@ test('names AcousticBrainz as a source in the JSON export', () => {
 
     assert.match(parsed.source, /AcousticBrainz/)
 })
+
+test('writes the audio features and the Camelot code', () => {
+    const [header, row] = toCsv([
+        songRow({ energy: 0.73, valence: 0, musicalKey: 'A minor', camelotKey: null, bpm: 120 })
+    ])
+        .trim()
+        .split('\r\n')
+    const read = (name: string) => row.split(',')[header.split(',').indexOf(name)]
+
+    assert.equal(read('energy'), '0.73')
+    assert.equal(read('valence'), '0')
+    assert.equal(read('camelotKey'), '8A')
+    assert.equal(read('incomplete'), 'false')
+})

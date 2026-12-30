@@ -4,7 +4,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { summarise, formatDuration, effectiveYear, yearOf, MOOD_FIELDS } from '../src/analysis.js'
+import {
+    moodWord,
+    summarise,
+    formatDuration,
+    effectiveYear,
+    yearOf,
+    MOOD_FIELDS
+} from '../src/analysis.js'
 import { FEATURES } from '../src/api/acousticbrainz.js'
 import { blankRow } from '../src/api/lookup.js'
 import { songRow } from './helpers.js'
@@ -175,9 +182,9 @@ test('reports a whole number of milliseconds whatever the list length', () => {
 test('formats durations as minutes and seconds', () => {
     assert.equal(formatDuration(354_320), '5:54')
     assert.equal(formatDuration(61_000), '1:01')
-    assert.equal(formatDuration(0), '—')
-    assert.equal(formatDuration(null), '—')
-    assert.equal(formatDuration('oops'), '—')
+    assert.equal(formatDuration(0), '?')
+    assert.equal(formatDuration(null), '?')
+    assert.equal(formatDuration('oops'), '?')
 })
 
 //! BPM
@@ -268,12 +275,12 @@ test('counts distinct artists and the most frequent one', () => {
 //! Mood
 test('averages each mood over only the songs the archive covers', () => {
     const summary = summarise([
-        songRow({ danceability: 0.8, moodHappy: 0.9 }),
-        songRow({ danceability: 0.4, moodHappy: 0.3 }),
-        songRow({ danceability: null, moodHappy: null })
+        songRow({ archiveDanceability: 0.8, moodHappy: 0.9 }),
+        songRow({ archiveDanceability: 0.4, moodHappy: 0.3 }),
+        songRow({ archiveDanceability: null, moodHappy: null })
     ])
 
-    assert.equal(summary.moods.danceability, 0.6)
+    assert.equal(summary.moods.archiveDanceability, 0.6)
     assert.equal(summary.moods.moodHappy, 0.6)
     assert.equal(summary.audioAnalysed, 2)
     assert.equal(summary.audioMissing, 1)
@@ -282,23 +289,91 @@ test('averages each mood over only the songs the archive covers', () => {
 test('reports null rather than zero when nothing was analysed', () => {
     // Zero would read as "every song scored zero danceability" instead of
     // "no song had data", which is the same trap bpmMissing exists to avoid.
-    const summary = summarise([songRow({ danceability: null, moodHappy: null })])
+    const summary = summarise([songRow({ archiveDanceability: null, moodHappy: null })])
 
-    assert.equal(summary.moods.danceability, null)
+    assert.equal(summary.moods.archiveDanceability, null)
     assert.equal(summary.moods.moodHappy, null)
     assert.equal(summary.audioAnalysed, 0)
     assert.equal(summary.audioMissing, 1)
 })
 
 test('does not count songs Deezer never found as missing analysis', () => {
-    const summary = summarise([songRow({ danceability: 0.5 }), blankRow('Nonsense')])
+    const summary = summarise([songRow({ archiveDanceability: 0.5 }), blankRow('Nonsense')])
 
     assert.equal(summary.audioAnalysed, 1)
     assert.equal(summary.audioMissing, 0)
 })
 
 test('keeps the mood field list in step with the AcousticBrainz client', () => {
-    // analysis.js cannot require the client, because the renderer loads it as a
-    // plain script. This is what stops the two lists drifting apart.
+    // The page's bundle leaves the network clients out, so the list is written
+    // twice. This is what stops the two drifting apart.
     assert.deepEqual(MOOD_FIELDS.slice().sort(), Object.keys(FEATURES).sort())
+})
+
+//! Audio Features
+test('averages energy over the songs that have one, and says how many', () => {
+    const summary = summarise([
+        songRow({ energy: 0.9 }),
+        songRow({ energy: 0.5 }),
+        songRow({ energy: null }),
+        blankRow('Nonsense')
+    ])
+
+    assert.deepEqual(summary.energy, { mean: 0.7, measured: 2 })
+    assert.deepEqual(summary.valence, { mean: null, measured: 0 })
+})
+
+test('puts a mood into one word', () => {
+    assert.equal(moodWord(0.9, 0.9), 'Upbeat')
+    assert.equal(moodWord(0.9, 0.1), 'Intense')
+    assert.equal(moodWord(0.1, 0.9), 'Easygoing')
+    assert.equal(moodWord(0.1, 0.1), 'Somber')
+    assert.equal(moodWord(0.5, 0.52), 'Even')
+    assert.equal(moodWord(0.5, null), null)
+})
+
+//! Transitions
+const inKey = (camelotKey: string | null, bpm: number | null) =>
+    songRow({ camelotKey, musicalKey: null, bpm })
+
+test('counts how neighbouring songs run into each other', () => {
+    const { harmonicFlow, tempoFlow } = summarise([
+        inKey('8A', 120),
+        inKey('8A', 122),
+        inKey('8B', 61),
+        inKey('9B', 64),
+        inKey('2A', 100)
+    ])
+
+    assert.deepEqual(harmonicFlow, {
+        totalPairs: 4,
+        pairsAnalysed: 4,
+        compatible: 3,
+        sameKey: 1,
+        relative: 1,
+        adjacent: 1,
+        clash: 1
+    })
+    // 122 into 61 is the same pulse at half the speed
+    assert.equal(tempoFlow.doubleTimeMatches, 1)
+    assert.equal(tempoFlow.maxDeltaBpm, 14)
+    assert.equal(tempoFlow.medianDeltaBpm, 2.5)
+})
+
+test('never treats two songs as neighbours across a gap', () => {
+    for (const between of [inKey(null, null), blankRow('Missing')]) {
+        const summary = summarise([inKey('8A', 120), between, inKey('8A', 120)])
+
+        assert.equal(summary.harmonicFlow.totalPairs, 2)
+        assert.equal(summary.harmonicFlow.pairsAnalysed, 0)
+        assert.equal(summary.tempoFlow.pairsAnalysed, 0)
+        assert.equal(summary.tempoFlow.meanDeltaBpm, null)
+    }
+})
+
+test('a song with no row yet still separates its neighbours', () => {
+    const summary = summarise([songRow({ bpm: 120 }), null, songRow({ bpm: 120 })])
+
+    assert.equal(summary.total, 2)
+    assert.equal(summary.tempoFlow.pairsAnalysed, 0)
 })

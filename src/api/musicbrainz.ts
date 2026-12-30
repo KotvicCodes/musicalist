@@ -3,6 +3,7 @@
 
 import type { Recording, Relation, Release, ReleaseGroup, WeightedName } from './types.js'
 import type { Credit, Enrichment, NamedCount } from '../types.js'
+import { createLimiter } from './limiter.js'
 
 //! Constants
 const API_BASE = 'https://musicbrainz.org/ws/2'
@@ -14,10 +15,11 @@ const API_BASE = 'https://musicbrainz.org/ws/2'
 import { version } from '../../package.json'
 const USER_AGENT = `Musicalist/${version} ( https://github.com/KotvicCodes/Musicalist )`
 const MIN_GAP_MS = 1100
+const MAX_IN_FLIGHT = 3
 
 // Node's fetch never times out on its own, and a stalled request here would hold
 // the queue below shut for every remaining song. A song without genres is still
-// a useful row, so the deadline degrades to null like any other failure.
+// a useful row, so the caller keeps it and marks it incomplete.
 const REQUEST_TIMEOUT_MS = 15000
 
 // MusicBrainz signals throttling with 503 and a "server is currently busy" body
@@ -28,8 +30,25 @@ const REQUEST_TIMEOUT_MS = 15000
 // gap above is meant to stay under the limit, but a shared address or a second
 // client on the same machine can still trip it, so it is worth waiting out.
 const BUSY_STATUS = 503
-const MAX_ATTEMPTS = 3
-const BUSY_WAIT_MS = 2000
+//
+// The limit is often global rather than ours: under load MusicBrainz turns away
+// most requests from everybody and asks each to come back in a second or two.
+// Counting attempts per request then loses songs, or a whole batch of codes, to
+// bad luck. What matters is whether the service answers anybody, so requests keep
+// trying, never faster than the gap above, until this many in a row were refused
+// across all of them.
+const MAX_REFUSALS = 60
+
+const MAX_BUSY_WAIT_MS = 10_000
+
+// How many ISRCs go into one search. Each can match several recordings and one
+// page holds 100, so this leaves four apiece before anything is cut off.
+const ISRC_BATCH_SIZE = 25
+const SEARCH_PAGE_SIZE = 100
+
+// Resolving a batch unlocks every song in it, so it goes ahead of the lookups
+// that complete one song each.
+const PRIORITY = { resolve: 0, lookup: 1 }
 
 // A recording lookup with these includes returns genres, tags and the parent
 // release groups in a single response, so no follow-up call is needed.
@@ -72,86 +91,87 @@ const COVER_ART_BASE = 'https://coverartarchive.org/release-group'
 // rather than trusted at three call sites.
 const MBID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
+// The shape of a recording code, checked for the same reason before it is put
+// into a search expression.
+const ISRC = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/
+
 function asMbid(value: unknown): string | null {
     return typeof value === 'string' && MBID.test(value) ? value : null
 }
 
-//! Helpers
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-    if (signal && signal.aborted) return Promise.resolve()
-
-    return new Promise<void>((resolve) => {
-        const onAbort = () => {
-            clearTimeout(timer)
-            resolve()
-        }
-        const timer = setTimeout(() => {
-            if (signal) signal.removeEventListener('abort', onAbort)
-            resolve()
-        }, ms)
-        if (signal) signal.addEventListener('abort', onAbort, { once: true })
-    })
-}
-
 //! Throttle
-// Every request funnels through one promise chain, so calls are serialised and
-// spaced regardless of how many songs are in flight.
-let queue = Promise.resolve()
-let lastRequestAt = 0
-
-function throttled<T>(task: () => Promise<T>): Promise<T> {
-    const run = queue.then(async () => {
-        const wait = lastRequestAt + MIN_GAP_MS - Date.now()
-        if (wait > 0) await sleep(wait)
-        lastRequestAt = Date.now()
-        return task()
-    })
-
-    // Keep the chain alive even when one call rejects, otherwise a single
-    // failure would poison every later lookup.
-    queue = run.then(
-        () => undefined,
-        () => undefined
-    )
-    return run
-}
+// Every request goes through one limiter, so calls stay spaced regardless of how
+// many songs are in flight.
+const limiter = createLimiter(MIN_GAP_MS, MAX_IN_FLIGHT)
 
 //! Request
-// MusicBrainz failures are never fatal here: a song without genres is still a
-// useful row, so callers get null instead of an exception.
-// `busyWaitMs` is overridable only so the retry path can be tested without
-// sitting out a real back off; nothing in the app passes it.
+// "MusicBrainz has nothing" and "MusicBrainz did not answer" look the same on a
+// row but mean different things: only the second is worth trying again. The first
+// is null, the second throws this.
+class UnavailableError extends Error {
+    constructor() {
+        super('MusicBrainz did not answer.')
+        this.name = 'UnavailableError'
+    }
+}
+
+let refusals = 0
+
+// Ends every waiting request at once when the service is given up on, and turns
+// away the ones that follow, so the rest of a long list does not sit through the
+// same outage again.
+let outage = new AbortController()
+
+// Each run gives the service a new chance.
+function startRun(): void {
+    refusals = 0
+    outage = new AbortController()
+}
+
 async function request<T = Recording>(
     url: string,
     signal?: AbortSignal,
-    { attempt = 1, busyWaitMs = BUSY_WAIT_MS }: { attempt?: number; busyWaitMs?: number } = {}
+    { priority = PRIORITY.lookup } = {}
 ): Promise<T | null> {
-    const result = await throttled(async () => {
-        try {
-            // The run's own signal and this request's deadline both have to be
-            // able to end the call, so they are combined into one.
-            const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-            const response = await fetch(url, {
-                headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
-                signal: signal ? AbortSignal.any([signal, deadline]) : deadline
+    const ends = signal ? AbortSignal.any([signal, outage.signal]) : outage.signal
+
+    while (!ends.aborted) {
+        const result = await limiter
+            .run(
+                async () => {
+                    // The run's own signal and this request's deadline both have
+                    // to be able to end the call, so they are combined into one.
+                    const deadline = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+                    const response = await fetch(url, {
+                        headers: { 'User-Agent': USER_AGENT, Accept: 'application/json' },
+                        signal: AbortSignal.any([ends, deadline])
+                    })
+
+                    if (response.status === BUSY_STATUS) {
+                        const seconds = Number(response.headers.get('retry-after')) || 0
+                        return { waitMs: Math.min(seconds * 1000, MAX_BUSY_WAIT_MS) }
+                    }
+                    if (response.status >= 500) throw new UnavailableError()
+                    return { body: response.ok ? ((await response.json()) as T) : null }
+                },
+                { priority, signal: ends }
+            )
+            .catch(() => {
+                throw new UnavailableError()
             })
 
-            if (response.status === BUSY_STATUS) return { busy: true }
-            if (!response.ok) return { body: null }
-            return { body: (await response.json()) as T }
-        } catch {
-            return { body: null }
+        if (result.waitMs === undefined) {
+            refusals = 0
+            return result.body
         }
-    })
 
-    if (!result.busy) return result.body ?? null
-    if (attempt >= MAX_ATTEMPTS || (signal && signal.aborted)) return null
-
-    // Widening, because a throttle that is still on after two seconds is not
-    // going to clear in another two.
-    await sleep(busyWaitMs * attempt, signal)
-    if (signal && signal.aborted) return null
-    return request<T>(url, signal, { attempt: attempt + 1, busyWaitMs })
+        // Everything waits, not just this request: the refusal was about the
+        // service, and asking about another song would get the same answer.
+        limiter.pause(result.waitMs)
+        refusals += 1
+        if (refusals >= MAX_REFUSALS) outage.abort()
+    }
+    throw new UnavailableError()
 }
 
 //! Sorting
@@ -258,7 +278,7 @@ function creditedArtists(artistCredit: Recording['artist-credit']): Enrichment['
     return artistCredit
         .map((entry) => entry && entry.artist)
         .filter((artist): artist is { name: string; id?: string } => !!artist?.name)
-        .map((artist) => ({ name: artist.name, id: artist.id || null }))
+        .map((artist) => ({ name: artist.name, id: asMbid(artist.id) }))
 }
 
 //! Extraction
@@ -335,17 +355,26 @@ function escapeQuery(value: unknown): string {
     return String(value).replace(/([+\-!(){}[\]^"~*?:\\/]|&&|\|\|)/g, '\\$1')
 }
 
+// Deezer writes the edition into the title, "Wonderwall (Remastered 2014)", and
+// MusicBrainz does not, so searching for the whole thing as a phrase finds
+// nothing. Live takes and remixes are different recordings and keep their label.
+const EDITION =
+    /\s*(?:[([][^()[\]]*\b(?:remaster(?:ed)?|feat\.?|ft\.?|with|mono|stereo|deluxe|(?:album|single|original) version)\b[^()[\]]*[)\]]|-\s+[^-]*\bremaster(?:ed)?\b.*$)/giu
+
+function withoutEdition(title: string): string {
+    return title.replace(EDITION, '').trim() || title
+}
+
 //! Resolution
 // A well known song matches hundreds of recordings that all score 100, because
 // every compilation and live album counts as its own recording. Taking the first
 // hit lands on an arbitrary repackaging with no genres attached, so rank the top
 // scorers and keep the one that looks like the original studio release.
 //
-// The ISRC endpoint returns neither scores nor releases, which this degrades to
-// cleanly: every entry ties at score 0 with no release group to inspect, so
-// audio vs video, the release date and any version note decide.
-function pickRecording(recordings: Recording[] | null | undefined): string | null {
-    if (!Array.isArray(recordings) || recordings.length === 0) return null
+// Scores are only comparable within one text search. Recordings matched by ISRC
+// are all exact, so their caller drops the score and the rest decides.
+function rankRecordings(recordings: Recording[] | null | undefined): string[] {
+    if (!Array.isArray(recordings) || recordings.length === 0) return []
 
     const best = Math.max(...recordings.map((entry) => entry.score || 0))
     const tied = recordings.filter((entry) => (entry.score || 0) === best)
@@ -373,73 +402,82 @@ function pickRecording(recordings: Recording[] | null | undefined): string | nul
             a.date.localeCompare(b.date) ||
             a.disambiguation - b.disambiguation
     )
-    return asMbid(scored[0].entry.id)
+    return scored.map(({ entry }) => asMbid(entry.id)).filter((id): id is string => id !== null)
 }
 
 // Preferred route: the ISRC from Deezer is an exact identifier, so it needs no
-// fuzzy matching to find the song. It does not identify one recording though.
-// Labels reissue a track under its original ISRC, so a remaster and the pressing
-// it was cut from share one code, and MusicBrainz returns them in no particular
-// order. Taking the first entry therefore dated "Smells Like Teen Spirit" to the
-// 2021 remaster, which also carries none of the genres the 1991 recording has,
-// so the same ranking the search path uses picks between them.
-async function recordingIdFromIsrc(isrc: string, signal?: AbortSignal): Promise<string | null> {
-    const body = await request<{ recordings?: Recording[] }>(
-        `${API_BASE}/isrc/${encodeURIComponent(isrc)}?fmt=json`,
-        signal
-    )
-    return pickRecording(body && body.recordings)
+// fuzzy matching to find the song. A search accepts many at once, which turns a
+// request per song into a request per batch.
+//
+// An ISRC does not identify one recording though. Labels reissue a track under
+// its original ISRC, so a remaster and the pressing it was cut from share one
+// code. Every id is returned, most original first: the first is the one to look
+// up, and the rest are other places the same audio may have been analysed.
+async function resolveIsrcs(isrcs: string[], signal?: AbortSignal): Promise<Map<string, string[]>> {
+    const resolved = new Map<string, string[]>()
+    const wanted = isrcs.filter((isrc) => ISRC.test(isrc))
+    if (wanted.length === 0) return resolved
+
+    const params = new URLSearchParams({
+        fmt: 'json',
+        limit: String(SEARCH_PAGE_SIZE),
+        query: `isrc:(${wanted.join(' OR ')})`
+    })
+    const body = await request<{ recordings?: Recording[] }>(`${API_BASE}/recording?${params}`, signal, {
+        priority: PRIORITY.resolve
+    })
+
+    const recordings = Array.isArray(body?.recordings) ? body.recordings : []
+    for (const isrc of wanted) {
+        const matches = recordings
+            .filter((entry) => Array.isArray(entry.isrcs) && entry.isrcs.includes(isrc))
+            .map((entry) => ({ ...entry, score: 0 }))
+        const ids = rankRecordings(matches)
+        if (ids.length > 0) resolved.set(isrc, ids)
+    }
+    return resolved
 }
 
 // Fallback for tracks with no ISRC, or an ISRC MusicBrainz has never seen.
-async function recordingIdFromSearch(
+async function searchRecording(
     title: string | null | undefined,
     artist: string | null | undefined,
     signal?: AbortSignal
 ): Promise<string | null> {
     if (!title) return null
 
-    const parts = [`recording:"${escapeQuery(title)}"`]
+    const parts = [`recording:"${escapeQuery(withoutEdition(title))}"`]
     if (artist) parts.push(`artist:"${escapeQuery(artist)}"`)
 
     const params = new URLSearchParams({ fmt: 'json', limit: '25', query: parts.join(' AND ') })
     const body = await request<{ recordings?: Recording[] }>(`${API_BASE}/recording?${params}`, signal)
-    return pickRecording(body && body.recordings)
+    return rankRecordings(body && body.recordings)[0] ?? null
 }
 
 //! Public Lookup
-// Two throttled requests per song: resolve the recording, then fetch it with
-// everything included.
-async function enrich({
-    isrc,
-    title,
-    artist,
-    signal
-}: {
-    isrc?: string | null
-    title?: string | null
-    artist?: string | null
-    signal?: AbortSignal
-}): Promise<Enrichment> {
-    let id = null
-    if (isrc) id = await recordingIdFromIsrc(isrc, signal)
-    if (!id) id = await recordingIdFromSearch(title, artist, signal)
-    if (!id) return extractRecording(null)
-
-    const recording = await request(`${API_BASE}/recording/${id}?fmt=json&inc=${RECORDING_INC}`, signal)
-    return extractRecording(recording)
+// Everything about one recording, in one request.
+async function lookupRecording(id: string, signal?: AbortSignal): Promise<Enrichment> {
+    return extractRecording(
+        await request(`${API_BASE}/recording/${id}?fmt=json&inc=${RECORDING_INC}`, signal)
+    )
 }
 
 //! Export
 export {
-    enrich,
+    startRun,
+    resolveIsrcs,
+    searchRecording,
+    lookupRecording,
+    UnavailableError,
     extractRecording,
     canonicalReleaseGroup,
-    pickRecording,
+    rankRecordings,
     asMbid,
     escapeQuery,
+    withoutEdition,
     rankNamed,
     request,
     productionCredits,
-    externalLinks
+    externalLinks,
+    ISRC_BATCH_SIZE
 }
